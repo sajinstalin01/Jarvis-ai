@@ -93,7 +93,7 @@ class JarvisAITests(unittest.TestCase):
                 return types.SimpleNamespace(text="Gemini works")
 
         class FakeClient:
-            def __init__(self, api_key):
+            def __init__(self, api_key, *, vertexai=False, **kwargs):
                 self.models = FakeModels()
             def close(self):
                 state["closed"] = True
@@ -101,9 +101,10 @@ class JarvisAITests(unittest.TestCase):
         genai_module.Client = FakeClient
         google_module.genai = genai_module
         with patch.dict(sys.modules, {"google": google_module, "google.genai": genai_module}):
-            answer, provider = generate_response("hello", groq_key="", gemini_key="test-key")
+            answer, provider = generate_response("hello", groq_key="", gemini_key="test-key",
+                                                 gemini_model="gemini-2.5-flash")
         self.assertEqual(answer, "Gemini works")
-        self.assertEqual(provider, "GEMINI (gemini-2.5-flash)")
+        self.assertEqual(provider, "GEMINI (gemini-3.5-flash-lite)")
         self.assertTrue(state["called"])
         self.assertTrue(state["closed"])
 

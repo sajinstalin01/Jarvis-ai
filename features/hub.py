@@ -3,7 +3,7 @@ import csv, hashlib, json, os, platform, re, shutil, socket, sqlite3, subprocess
 from features.file_manager import FileManager
 from collections import Counter
 from contextlib import closing, contextmanager
-from datetime import datetime
+from datetime import datetime, time as local_time, timedelta
 from pathlib import Path
 
 EXTS={".txt",".md",".py",".js",".ts",".json",".yaml",".yml",".toml",".ini",".cfg",".log",".html",".css",".xml",".csv"}
@@ -338,6 +338,14 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
             mark="OVERDUE" if overdue else r["status"].upper()
             out.append(f"#{r['id']} [{mark}] [{r['priority'].upper()}] {r['title']}"+(f" · due {due}" if due else " · no due date"))
         return "\\n".join(out) or ("No overdue tasks." if due_only else "No tasks saved. Add one with tasks add <title> | due=YYYY-MM-DD HH:MM.")
+
+    def briefing_tasks(self, day):
+        cutoff = datetime.combine(day + timedelta(days=1), local_time.min).isoformat(timespec="minutes")
+        with self.db() as connection:
+            return connection.execute(
+                "SELECT title, due_at FROM tasks WHERE status = 'open' AND due_at < ? "
+                "ORDER BY due_at, id LIMIT 9", (cutoff,),
+            ).fetchall()
     def task_add(self,arg):
         """Create a local task with an optional validated local-time due date."""
         parts=[x.strip() for x in arg.split("|")]

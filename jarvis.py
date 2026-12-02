@@ -23,35 +23,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-def load_env():
-    env = ROOT / ".env"
-    if env.exists():
-        for line in env.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-load_env()
+from core.api_key_manager import load_environment_defaults, save_api_settings
+
+load_environment_defaults(ROOT / ".env")
 
 CONFIG_DIR = ROOT / "config"
 API_FILE = CONFIG_DIR / "api_keys.json"
-CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 if not API_FILE.exists():
-    API_FILE.write_text(json.dumps({
-        "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
+    save_api_settings({
         "os_system": {"Windows": "windows", "Darwin": "mac"}.get(platform.system(), "linux"),
         "assistant_name": "JARVIS",
-    }, indent=2), encoding="utf-8")
+    })
 
-try:
-    _cfg = json.loads(API_FILE.read_text(encoding="utf-8"))
-    for _config_key, _env_key in (
-        ("gemini_api_key", "GEMINI_API_KEY"),
-    ):
-        if _cfg.get(_config_key):
-            os.environ.setdefault(_env_key, str(_cfg[_config_key]))
-except Exception:
-    pass
 
 def _load_pyqt6():
     """Import the Qt classes required by JARVIS."""
@@ -149,12 +132,21 @@ from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
 from core.wake_word import is_ready as wake_word_ready
+from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
+from memory.config_manager import get_state as get_preferences
 from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer
 from jarvis_services import JarvisStore, SAFE_WEBSITES, developer_diagnostics, parse_reminder_command, system_metrics
 from voice_control import VoiceController
+
+API_STATUS_COMMANDS = {"api status", "api check", "check api keys", "check api status", "api keys status"}
+CALENDAR_COMMANDS = {
+    "briefing": True, "daily briefing": True, "morning brief": True, "give me my daily briefing": True,
+    "calendar": False, "calendar today": False, "calendar tomorrow": False,
+    "what's on my calendar": False, "what's on my calendar tomorrow": False,
+}
 try:
     # Reuse the existing safe app allow-list and arithmetic parser.
     from jarvis_legacy import launch_app, safe_calculate, web_search
@@ -188,6 +180,7 @@ class _VoiceCommandRelay(QObject):
     answer_requested = pyqtSignal(str, str, bool)
     error_requested = pyqtSignal(str, bool)
     workflow_tick_requested = pyqtSignal()
+    report_requested = pyqtSignal(object)
 
 
 class JarvisBridge:
@@ -229,11 +222,15 @@ class JarvisBridge:
         self._voice_relay.workflow_tick_requested.connect(
             self._run_due_workflows_on_ui, Qt.ConnectionType.QueuedConnection
         )
+        self._voice_relay.report_requested.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
         self._voice = VoiceController(self._voice_transcript, self._voice_status,
                                       review_required=True, on_level=self.ui.set_audio_level)
         self._voice.set_muted(self.ui.muted)
         self.remote = JarvisRemoteServer(self._remote_command, self._remote_status)
         self._reminder_stop = threading.Event()
+        self._last_briefing_day = None
+        self._api_check_lock = threading.Lock()
+        self.tray = None
         self.ui.on_text_command = self.handle_command
         self.ui.on_interrupt = self.interrupt
         self.ui.on_push_to_talk = self._ptt_enable
@@ -252,8 +249,8 @@ class JarvisBridge:
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
         self.ui.write_log("SYS: PyQt6 HUD connected to Groq/Gemini, local memory, app launcher and PC controls.")
-        if not (os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY")):
-            self.ui.write_log("SYS: Add GROQ_API_KEY or GEMINI_API_KEY to .env, or enter a Gemini key in setup.")
+        if not any(get_api_keys(provider) for provider in ("groq", "gemini")):
+            self.ui.write_log("SYS: Local commands are ready. Open Settings → API Keys to configure AI chat.")
 
     def _system_watch_tick(self):
         """Runs on the Qt thread; monitor only OS counters and local task deadlines."""
@@ -356,22 +353,17 @@ class JarvisBridge:
 
     def shutdown(self):
         """Release background services cleanly when the Qt window closes."""
+        if self._reminder_stop.is_set():
+            return
+        self._reminder_stop.set()
         try:
             self._watch_timer.stop()
-            self._reminder_stop.set()
+            if self.tray:
+                self.tray.hide()
             self._voice.close()
             self.remote.stop()
         except Exception as exc:
             print("[JARVIS] Shutdown warning:", exc)
-
-    def _refresh_api_keys(self):
-        try:
-            cfg = json.loads(API_FILE.read_text(encoding="utf-8"))
-            key = str(cfg.get("gemini_api_key", "")).strip()
-            if key:
-                os.environ["GEMINI_API_KEY"] = key
-        except Exception:
-            pass
 
     def _remote_status(self):
         return system_metrics()
@@ -533,6 +525,7 @@ class JarvisBridge:
                     "• remember <fact>, memories [search], forget memory <id>, history [search]\n"
                     "• memory auto [on|off|status] — privacy-conscious local learning\n"
                     "• api status / api check — live health check for every configured API key\n"
+                    "• calendar today / calendar tomorrow / briefing — local agenda and daily tasks\n"
                     "• Unlimited key pools: GROQ_API_KEY_2... or api_keys lists in local config\n"
                     "• remind me in 10 minutes to <task>; remind me daily/weekly/monthly to <task>; snooze reminder <id> for <minutes> minutes\n"
                     "• save workflow <name>: launch <app>; open <site>; search <query>\n"
@@ -541,9 +534,6 @@ class JarvisBridge:
                     "• monitor on/off/status/snapshot/history/alerts; resource alerts are local-only\\n"
                     "• alexa setup/status; devices list/find; turn on/off <Home Assistant entity_id>\\n"
                     "• remote server start / remote server stop")
-        if p in {"api status", "api check", "check api keys", "check api status", "api keys status"}:
-            self._refresh_api_keys()
-            return format_api_status(check_all_api_keys())
         if p in {"api keys", "api providers"}:
             rows = []
             for provider in ("groq", "gemini"):
@@ -684,6 +674,22 @@ class JarvisBridge:
         prompt = str(text or "").strip()
         if not prompt:
             return
+        command = prompt.casefold().rstrip("?.!").strip()
+        if command in API_STATUS_COMMANDS:
+            if not self._api_check_lock.acquire(blocking=False):
+                self.ui.write_log("SYS: API key health check is already running.")
+                return False
+            self.ui.set_state("THINKING")
+            threading.Thread(target=self._api_report, args=(voice_turn,), daemon=True,
+                             name="JarvisApiCheck").start()
+            return True
+        if command in CALENDAR_COMMANDS:
+            day = dt.date.today() + dt.timedelta(days=command.endswith("tomorrow"))
+            self.ui.set_state("THINKING")
+            threading.Thread(target=self._calendar_report,
+                             args=(day, CALENDAR_COMMANDS[command], voice_turn), daemon=True,
+                             name="JarvisCalendarReport").start()
+            return True
         self._remember_history("BOSS", prompt)
         try:
             learned = learn_from_message(self.store, prompt)
@@ -710,7 +716,6 @@ class JarvisBridge:
                 self._remember_history("JARVIS", local)
                 self._log_answer(local)
                 return
-            self._refresh_api_keys()
             context, memories = self._context(prompt)
             threading.Thread(
                 target=self._generate_response_worker,
@@ -760,6 +765,60 @@ class JarvisBridge:
             if voice_turn:
                 self._voice.finish_review()
 
+    def _show_report(self, report: DesktopReport):
+        try:
+            self.ui.show_content(report.title, report.text)
+            if report.scheduled and self.tray:
+                self.tray.notify_briefing()
+            if report.speak and not self.ui.muted:
+                self._voice.speak(report.text, selection=("system-tts", {}))
+            if not report.scheduled:
+                self.ui.set_state("LISTENING")
+        finally:
+            if report.voice_turn:
+                self._voice.finish_review()
+
+    def _api_report(self, voice_turn):
+        try:
+            text = format_api_status(check_all_api_keys())
+        except Exception:
+            text = "API key health check could not finish. Check the local API configuration and retry."
+        finally:
+            self._api_check_lock.release()
+        if not self._reminder_stop.is_set():
+            self._voice_relay.report_requested.emit(DesktopReport("API key health", text, voice_turn))
+
+    def _calendar_report(self, day, include_tasks, voice_turn):
+        settings = get_preferences()
+        title = "Daily briefing" if include_tasks else "Calendar"
+        try:
+            tasks = self._feature_hub.briefing_tasks(day) if include_tasks else None
+            text = render_report(day, calendar_files(settings), tasks)
+        except Exception:
+            text = "Could not prepare the agenda. Check your calendar files and local settings."
+        if not self._reminder_stop.is_set():
+            self._voice_relay.report_requested.emit(DesktopReport(
+                title, text, voice_turn, speak=include_tasks and bool(settings.get("briefing_speak")),
+            ))
+
+    def _briefing_tick(self):
+        now = dt.datetime.now()
+        day = now.date()
+        if self._last_briefing_day == day:
+            return
+        settings = get_preferences()
+        if not settings.get("brief_enabled") or now.time() < briefing_time(settings.get("briefing_time")):
+            return
+        if self.store.briefing_already_run(day):
+            self._last_briefing_day = day
+            return
+        text = render_report(day, calendar_files(settings), self._feature_hub.briefing_tasks(day))
+        if not self._reminder_stop.is_set() and self.store.claim_daily_briefing(day):
+            self._voice_relay.report_requested.emit(DesktopReport(
+                "Daily briefing", text, scheduled=True, speak=bool(settings.get("briefing_speak")),
+            ))
+        self._last_briefing_day = day
+
     def _reminder_loop(self):
         while not self._reminder_stop.wait(5):
             try:
@@ -773,6 +832,7 @@ class JarvisBridge:
                 # onto the Qt thread instead of executing from this worker.
                 if getattr(self, "_feature_hub", None):
                     self._voice_relay.workflow_tick_requested.emit()
+                self._briefing_tick()
             except Exception:
                 pass
 
@@ -792,9 +852,11 @@ def main():
     except Exception as exc:
         print(f"[Fonts] Font menu unavailable: {exc}")
     bridge = JarvisBridge(ui)
+    from system_tray import install_system_tray
+    bridge.tray = install_system_tray(ui._win, lambda: bridge.handle_command("briefing"))
     # Keep references alive for Qt's lifetime and clean up the local API.
     ui._bridge = bridge
-    ui._win.destroyed.connect(lambda *_: bridge.shutdown())
+    app.aboutToQuit.connect(bridge.shutdown)
     ui.root.mainloop()
 
 if __name__ == "__main__":

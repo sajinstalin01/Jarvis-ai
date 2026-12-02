@@ -6,6 +6,7 @@ from pathlib import Path
 from tkinter import messagebox
 from jarvis_services import JarvisStore, system_metrics, developer_diagnostics, parse_reminder_command
 from jarvis_ai import generate_response
+from core.api_key_manager import load_environment_defaults
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer
 try:
@@ -15,13 +16,7 @@ except ImportError as exc:
 
 ROOT = Path(__file__).resolve().parent
 def load_env():
-    env = ROOT / ".env"
-    if env.exists():
-        for line in env.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    load_environment_defaults(ROOT / ".env", include_keys=__name__ == "__main__")
 load_env()
 CYAN, BG, PANEL, GREEN, MUTED = "#67E8D5", "#07111F", "#0D1B2A", "#8BE3B0", "#91A5BA"
 ACCENT, BORDER, PANEL_ALT, TEXT = "#86A8FF", "#20384D", "#0A1725", "#E8F0F7"

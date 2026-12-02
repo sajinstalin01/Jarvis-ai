@@ -82,11 +82,25 @@ class JarvisStore:
                     action TEXT NOT NULL,
                     outcome TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS daily_briefings (
+                    local_date TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                );
             """)
 
     @staticmethod
     def _now():
         return datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def claim_daily_briefing(self, day) -> bool:
+        with self._connect() as db:
+            return db.execute("INSERT OR IGNORE INTO daily_briefings VALUES (?, ?)",
+                              (day.isoformat(), self._now())).rowcount == 1
+
+    def briefing_already_run(self, day) -> bool:
+        with self._connect() as db:
+            return db.execute("SELECT 1 FROM daily_briefings WHERE local_date = ?",
+                              (day.isoformat(),)).fetchone() is not None
 
     def save_message(self, speaker: str, content: str):
         with self._connect() as db:

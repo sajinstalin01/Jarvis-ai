@@ -470,11 +470,9 @@ class HudCanvas(QWidget):
         self._tmr.start(16)
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
-        """Thread-safe: queue avatar animation changes to the Qt GUI thread."""
-        try:
-            self._win._glance_sig.emit(float(dx), float(dy), float(hold))
-        except (RuntimeError, TypeError, ValueError):
-            pass
+        """Turn the optional avatar toward content on the GUI thread."""
+        if self._avatar is not None:
+            self._avatar.glance(dx, dy, hold)
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: hand over a schedule of (level, openness, width) frames.
@@ -4566,9 +4564,7 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
         self._overlay: SetupOverlay | None = None
-        self._ready = self._check_config()
-        if not self._ready:
-            self._show_setup()
+        self._ready = True  # Local commands are available before adding a cloud key.
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
@@ -5634,6 +5630,8 @@ class MainWindow(QMainWindow):
 
         self._brief_btn = _row(QPushButton())
         self._brief_btn.clicked.connect(self._toggle_brief)
+        calendar = _row(QPushButton("CALENDAR & BRIEFINGS"), self._BTN_DIM)
+        calendar.clicked.connect(self._open_calendar_settings)
 
         self._wake_btn = _row(QPushButton())
         self._wake_btn.clicked.connect(self._toggle_wake_word)
@@ -6281,6 +6279,8 @@ class MainWindow(QMainWindow):
             callbacks = {
                 "customise": self._open_customize,
                 "providers": self._open_providers,
+                "api_keys": self._open_api_key_settings,
+                "calendar": self._open_calendar_settings,
                 "audio": self._open_audio_devices,
                 "memory": self._open_memory_panel,
                 "plugins": self._open_plugin_manager,
@@ -6688,7 +6688,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, '_brief_btn'):
             return
         if enabled:
-            self._brief_btn.setText("☀  MORNING BRIEF: ON")
+            self._brief_btn.setText("☀  DAILY BRIEF: ON")
             self._brief_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: #001a08; color: {C.GREEN};
@@ -6698,7 +6698,7 @@ class MainWindow(QMainWindow):
                 QPushButton:hover {{ background: #002010; }}
             """)
         else:
-            self._brief_btn.setText("☀  MORNING BRIEF: OFF")
+            self._brief_btn.setText("☀  DAILY BRIEF: OFF")
             self._brief_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: transparent; color: {C.TEXT_DIM};
@@ -6822,6 +6822,21 @@ class MainWindow(QMainWindow):
         dialog = EngineSettingsDialog(self, preview=self.on_voice_preview)
         dialog.saved.connect(self._on_providers_applied)
         self._providers_overlay = dialog
+        dialog.open()
+
+    def _open_calendar_settings(self):
+        from settings_hub import CalendarSettingsDialog
+
+        dialog = CalendarSettingsDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.saved.connect(self._update_brief_btn)
+        dialog.open()
+
+    def _open_api_key_settings(self):
+        from settings_hub import ApiKeysDialog
+
+        dialog = ApiKeysDialog(self, lambda: self._command_sig.emit("api status"))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
     def _on_providers_applied(self):
@@ -6976,14 +6991,6 @@ class MainWindow(QMainWindow):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
 
-    def _check_config(self) -> bool:
-        if not API_FILE.exists(): return False
-        try:
-            d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            return bool(d.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")) and bool(d.get("os_system"))
-        except Exception:
-            return False
-
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
@@ -6998,12 +7005,13 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        # Preserve all existing provider-key pools, assistant identity, and UI
-        # settings when the first-run Gemini setup is completed.
-        data = _read_full_config()
-        data.update({"gemini_api_key": key, "os_system": os_name})
-        API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+        from core.api_key_manager import save_api_settings
+
+        try:
+            save_api_settings({"gemini_api_key": key, "os_system": os_name})
+        except (OSError, ValueError):
+            self._log.append_log("SYS: Could not save API settings. Check config/api_keys.json.")
+            return
         self._ready = True
         if self._overlay:
             self._overlay.hide()
@@ -7140,11 +7148,10 @@ class JarvisUI:
             pass
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
-        """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
+        """Thread-safe: queue avatar animation changes to the Qt GUI thread."""
         try:
-            if self._avatar is not None:
-                self._avatar.glance(dx, dy, hold)
-        except Exception:
+            self._win._glance_sig.emit(float(dx), float(dy), float(hold))
+        except (RuntimeError, TypeError, ValueError):
             pass
 
     @property

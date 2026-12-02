@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GROQ_MODEL_FALLBACKS = (DEFAULT_GROQ_MODEL, "qwen/qwen3.8-27b")
 SYSTEM_PROMPT = (
     "You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), a refined personal AI inspired by a discreet British digital butler. "
@@ -106,7 +107,7 @@ def generate_response(
     temperature: float | None = None,
 ) -> tuple[str, str]:
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
-    from core.api_key_manager import get_api_keys
+    from core.api_key_manager import classify_api_error, get_api_keys
 
     # Explicit arguments (including an empty string) retain their historic meaning
     # for tests and callers. Normal desktop usage discovers every configured key.
@@ -115,7 +116,9 @@ def generate_response(
     gemini_keys = ([str(gemini_key).strip()] if gemini_key is not None and str(gemini_key).strip()
                    else (get_api_keys("gemini") if gemini_key is None else []))
     groq_model = (groq_model or os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
-    gemini_model = (gemini_model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    gemini_model = (gemini_model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    if gemini_model.removeprefix("models/") == "gemini-2.5-flash":
+        gemini_model = DEFAULT_GEMINI_MODEL
     if not (groq_keys or gemini_keys):
         raise RuntimeError("AI isn't configured. Add GROQ_API_KEY or GEMINI_API_KEY to .env.")
     context = context or []
@@ -127,7 +130,7 @@ def generate_response(
 
         options = ({"http_options": {"timeout": max(1, round(timeout * 1000))}}
                    if timeout is not None else {})
-        client = genai.Client(api_key=key, **options)
+        client = genai.Client(api_key=key, vertexai=False, **options)
         try:
             config = {"config": {"temperature": temperature}} if temperature is not None else {}
             response = client.models.generate_content(
@@ -161,8 +164,6 @@ def generate_response(
                 )
                 return answer, f"GROQ ({actual_model})"
             except Exception as exc:
-                safe_error = str(exc)
-                for secret in groq_keys + gemini_keys:
-                    safe_error = safe_error.replace(secret, "[redacted]")
-                errors.append(f"{provider.upper()} key #{index}: {safe_error}")
+                status, detail = classify_api_error(exc)
+                errors.append(f"{provider.upper()} key #{index} — {status}. {detail}")
     raise RuntimeError("AI providers failed.\n" + "\n".join(errors))

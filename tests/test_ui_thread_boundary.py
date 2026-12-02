@@ -1,3 +1,4 @@
+import ast
 import unittest
 from pathlib import Path
 
@@ -5,6 +6,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class UIThreadBoundaryTests(unittest.TestCase):
+    def test_hud_glance_routes_to_the_avatar_without_using_the_window_wrapper(self):
+        tree = ast.parse((ROOT / "ui.py").read_text(encoding="utf-8"))
+        hud = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "HudCanvas")
+        glance = next(node for node in hud.body if isinstance(node, ast.FunctionDef) and node.name == "glance")
+        self.assertIn("self._avatar.glance", ast.unparse(glance))
+        self.assertNotIn("self._win", ast.unparse(glance))
+
     def test_worker_updates_are_queued_to_gui_thread(self):
         source = (ROOT / "ui.py").read_text(encoding="utf-8")
         signal_names = (

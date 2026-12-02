@@ -9,6 +9,8 @@
 - **Improved open commands:** `open <app name>` tries the safe app launcher, exact/unique Start Menu shortcuts, and Windows' registered Apps list (`Get-StartApps`) for Microsoft Store apps. Store applications are started by their AppUserModel ID through `explorer.exe shell:AppsFolder\\<AppID>`, including Microsoft Store installs of WhatsApp Desktop and Telegram Desktop. If an alias is not installed, JARVIS reports a failure instead of claiming `cmd start` succeeded. Examples: `open whatsapp`, `open telegram`, `open chrome`, `open android studio`, `open notepad`, `open word`, `open photoshop`, `open gmail`, and `open google.com`. Named site searches work with `open google search <query>`, `open youtube search <query>`, and `open github search <query>`.
 - Animated HUD with a rotating/pulsing reactor, refined high-contrast panels, loading splash and live telemetry.
 - Sound toggle, optional spoken responses, push-to-talk and **continuous turn-by-turn Voice Chat** with microphone listening, AI responses and spoken replies. Voice Chat listens again after the response finishes; click the toggle to stop.
+- **Calendar & Briefings** reads local `.ics` exports and shows today's events and due tasks. Use the optional daily schedule for a briefing while JARVIS is running.
+- **System tray** can show or hide the dashboard, mute the microphone and speech, open a briefing, or quit JARVIS.
 - Groq AI with Gemini fallback using keys from local `.env`; requests include recent conversation turns and saved user memories to support natural follow-ups.
 - Local commands: time/date/system info, safe arithmetic calculator, browser search and website shortcuts.
 - **Expanded PC operator:** mouse click/move/scroll/drag, restricted keyboard keys/hotkeys, app-window focus/minimize/maximize/restore/close/move across monitors, monitor enumeration, CPU/RAM/disk/network/GPU telemetry, Windows Wi-Fi/Bluetooth/display/sound settings, master volume and supported brightness, power-plan selection, and shutdown/restart/sleep/logout. Desktop input, window control, system settings and system power are enabled by default inside JARVIS; every action still requires its own confirmation. This does not bypass Windows/UAC or third-party app permissions. Messaging, calls and literal typing remain opt-in. Natural-language shortcuts include “show PC resources”, “open Wi-Fi settings”, “set volume to 50%”, “click at 500,300”, “minimize window Notepad”, and “shut down computer”.
@@ -30,8 +32,8 @@ PC-control permissions for desktop input, window management, system settings and
 1. Install Python 3.10+ and Git; enable **Add Python to PATH**.
 2. Clone: `git clone https://github.com/sajinstalin01/Jarvis-ai.git`
 3. Run `run_windows.bat`.
-4. Add your own `GROQ_API_KEY` or `GEMINI_API_KEY` to the local `.env` file.
-5. Restart JARVIS after editing `.env`.
+4. To enable AI chat, open **Settings → API Keys** or add `GROQ_API_KEY` or `GEMINI_API_KEY` to the local `.env` file. Local features work without a cloud key.
+5. Use `api status` to check the configured keys. Key changes are picked up on the next request.
 
 Manual setup:
 ```powershell and cmd
@@ -97,6 +99,16 @@ Open **Audio Devices** to select a microphone or Studio speaker, test input leve
 
 **AI provider recovery:** JARVIS now defaults to Groq's `openai/gpt-oss-120b`. If your local `.env` still sets the retired `llama-3.3-70b-versatile` model, JARVIS automatically retries with a supported replacement after a model-not-found response. Gemini requests keep a live client reference for the full request and close it only after the response is received. You can override `GROQ_MODEL` and `GEMINI_MODEL` in `.env`; restart JARVIS after changes.
 
+## Calendar, daily briefings and the system tray
+
+1. Open **Controls → Calendar & Briefings** and add one or more local `.ics` exports. JARVIS reads the files again each time it builds an agenda. Replace an export with a fresh copy when your calendar changes.
+2. Type `calendar today` or `calendar tomorrow` for the agenda. Type `briefing` for today's agenda plus open tasks due today or overdue.
+3. Enable **Show once a day while JARVIS is running** and set a local time. If JARVIS opens after that time, it shows that day's briefing once. Optional spoken briefings use the local system voice.
+
+Calendar files stay on your device. JARVIS keeps briefing and API health contents out of AI chat history. Calendar parsing accepts all-day and timed events, common daily to yearly recurrence rules, and individual event exceptions. Files are limited to 4 MB each.
+
+On desktops with a system tray, right-click the JARVIS icon for **Show/Hide JARVIS**, **Mute/Unmute microphone and speech**, **Show daily briefing**, and **Quit JARVIS**. Hiding leaves the app running. Closing the main window or choosing **Quit** stops it.
+
 ## Remote control (opt-in)
 
 Use **Remote Control** in the sidebar to start a temporary session and show a responsive companion page with status, lock, and allow-listed app launch controls. JARVIS generates a random bearer token in memory; the session expires and the server stops after 10 minutes. LAN access requires `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY` pointing to a trusted certificate/key pair, then a separate confirmation in JARVIS. Without TLS configured, the server stays loopback-only. Stopping or refreshing the session revokes its key.
@@ -124,6 +136,8 @@ JARVIS accepts ordinary typed questions and requests in the chat input; unrecogn
 
 - **Automatic memory evolution:** high-confidence explicit statements such as "I prefer dark mode", "My name is ...", "I'm building ...", and "I use ..." can update a local SQLite memory. The learner intentionally skips questions, general conversation, secrets/credentials, and sensitive personal topics. Learning can be controlled with `memory auto status`, `memory auto off`, and `memory auto on`. Review/remove entries with `memories` and `forget memory <id>`. Data remains local.
 - **Live API health:** `api status` or `api check` makes an authenticated test request for each configured Groq and Gemini key. Reports distinguish valid, invalid, permission/connection failure, rate limiting, and missing credentials. Values are always masked; key contents are never printed.
+- **Key precedence:** process environment values take priority over the same variables in `.env`. File and environment keys are tried before the saved JSON pool and single keys. `GOOGLE_API_KEY` is accepted for Gemini. To replace a single saved key, open **Settings → API Keys**.
+- **Gemini model:** the default chat model is `gemini-3.5-flash-lite`. Older configurations that specify `gemini-2.5-flash` use its replacement automatically.
 - **Multiple API keys per provider:** no application-level key-count limit is imposed. Add `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, etc. and corresponding `GEMINI_API_KEY_2` variables in your local ignored `.env`, or use `"api_keys": {"groq": ["key1", "key2"], "gemini": ["key1", "key2"]}` in ignored local `config/api_keys.json`. Single-key legacy fields continue to work. JARVIS tries the preferred chat provider’s key pool before falling back to the other provider.
 - **API commands:** `api keys` lists per-provider key counts without showing secrets; `api status` checks every configured key live.
 

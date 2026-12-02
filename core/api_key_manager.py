@@ -10,10 +10,14 @@ import json
 import os
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 API_FILE = ROOT / "config" / "api_keys.json"
+ENV_FILE = ROOT / ".env"
+_CONFIG_LOCK = RLock()
 
 PROVIDERS = {
     "groq": {"title": "Groq", "env": "GROQ_API_KEY", "legacy": ("groq_api_key", "groq")},
@@ -22,6 +26,44 @@ PROVIDERS = {
 ALIASES = {
     "google": "gemini", "google gemini": "gemini", "genai": "gemini",
 }
+_KEY_VARIABLE = re.compile(r"(?:GROQ|GEMINI|GOOGLE)_API_KEY(?:S|_\d+)?$", re.I)
+
+
+def read_environment_file(path: Path) -> dict[str, str]:
+    """Read local settings, including BOM, export syntax and quoted values."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    values = {}
+    for line in lines:
+        match = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)", line)
+        if not match:
+            continue
+        name, value = match.groups()
+        if value[:1] in ('"', "'"):
+            quoted = re.fullmatch(r"(['\"])(.*)\1\s*(?:#.*)?", value)
+            if not quoted:
+                continue
+            value = quoted[2]
+        elif value.startswith("["):
+            try:
+                _, end = json.JSONDecoder().raw_decode(value)
+            except ValueError:
+                continue
+            if value[end:].strip() and not value[end:].lstrip().startswith("#"):
+                continue
+            value = value[:end]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0]
+        values[name] = value.strip()
+    return values
+
+
+def load_environment_defaults(path: Path, *, include_keys: bool = False) -> None:
+    for name, value in read_environment_file(path).items():
+        if include_keys or not _KEY_VARIABLE.fullmatch(name):
+            os.environ.setdefault(name, value)
 
 
 def _provider_name(provider: str) -> str:
@@ -34,10 +76,40 @@ def _provider_name(provider: str) -> str:
 
 def _read_config() -> dict[str, Any]:
     try:
-        value = json.loads(API_FILE.read_text(encoding="utf-8"))
+        value = json.loads(API_FILE.read_text(encoding="utf-8-sig"))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
+
+
+def save_api_settings(updates: dict[str, Any]) -> None:
+    """Update local settings atomically while preserving existing key pools."""
+    with _CONFIG_LOCK:
+        try:
+            current = json.loads(API_FILE.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            current = {}
+        if not isinstance(current, dict):
+            raise ValueError("API settings must be a JSON object.")
+        current.update(updates)
+        API_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=API_FILE.parent,
+                                    prefix=".api-keys-", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(current, handle, indent=2)
+            temporary.replace(API_FILE)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+
+def _clean_key(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1].strip()
+    return value
 
 
 def _values(value: Any) -> list[str]:
@@ -54,7 +126,7 @@ def _values(value: Any) -> list[str]:
                 if isinstance(parsed, list):
                     value = parsed
             except ValueError:
-                pass
+                return []
         if isinstance(value, str):
             value = re.split(r"[;\r\n]+", value)
     if not isinstance(value, (list, tuple, set)):
@@ -78,21 +150,26 @@ def get_api_keys(provider: str, *, config: dict[str, Any] | None = None,
     """
     name = _provider_name(provider)
     definition = PROVIDERS[name]
-    environment = os.environ if env is None else env
+    if env is None:
+        environment = {key.upper(): value for key, value in read_environment_file(ENV_FILE).items()}
+        environment.update({key.upper(): value for key, value in os.environ.items()
+                            if value.strip() and _KEY_VARIABLE.fullmatch(key)})
+    else:
+        environment = {key.upper(): value for key, value in env.items()}
     settings = _read_config() if config is None else config
     base = definition["env"]
     candidates: list[str] = []
 
-    # Preserve the primary environment key first, then numbered variables.
-    if environment.get(base):
-        candidates.append(str(environment[base]).strip())
-    numbered = []
-    for env_name, value in environment.items():
-        match = re.fullmatch(re.escape(base) + r"_(\d+)", str(env_name), re.I)
-        if match and str(value).strip():
-            numbered.append((int(match.group(1)), str(value).strip()))
-    candidates.extend(value for _, value in sorted(numbered))
-    candidates.extend(_values(environment.get(base + "S", "")))
+    for alias in (base, "GOOGLE_API_KEY") if name == "gemini" else (base,):
+        candidates.extend(_values(environment.get(alias, "")))
+        numbered = []
+        for env_name, value in environment.items():
+            match = re.fullmatch(re.escape(alias) + r"_(\d+)", env_name)
+            if match:
+                numbered.append((int(match.group(1)), value))
+        for _, value in sorted(numbered):
+            candidates.extend(_values(value))
+        candidates.extend(_values(environment.get(alias + "S", "")))
 
     all_keys = settings.get("api_keys", {})
     if isinstance(all_keys, dict):
@@ -106,7 +183,7 @@ def get_api_keys(provider: str, *, config: dict[str, Any] | None = None,
     unique: list[str] = []
     seen: set[str] = set()
     for key in candidates:
-        key = key.strip()
+        key = _clean_key(key)
         if key and key not in seen:
             seen.add(key)
             unique.append(key)
@@ -117,30 +194,34 @@ def mask_api_key(key: str) -> str:
     value = str(key or "")
     if not value:
         return "(empty)"
-    return "••••" + value[-4:] if len(value) >= 4 else "••••"
+    return "••••" + value[-4:] if len(value) > 4 else "••••"
 
 
-def _error_status(exc: Exception) -> tuple[str, str]:
+def classify_api_error(exc: Exception, detail: str = "") -> tuple[str, str]:
     """Classify provider errors without printing request headers or API keys."""
-    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None) or getattr(exc, "status", None)
     response = getattr(exc, "response", None)
     status = status or getattr(response, "status_code", None)
-    message = str(exc).casefold()
-    match = re.search(r"\b(401|403|404|408|429|500|502|503|504)\b", message)
-    if not status and match:
-        status = int(match.group(1))
+    message = (str(exc) + " " + detail).casefold()
     try:
         status = int(status) if status is not None else None
     except (TypeError, ValueError):
         status = None
+    match = re.search(r"\b(400|401|403|404|408|429|500|502|503|504)\b", message)
+    if status is None and match:
+        status = int(match.group(1))
 
-    if status == 401 or "invalid api key" in message or "unauthorized" in message:
+    if status == 401 or any(term in message for term in (
+        "api_key_invalid", "invalid_api_key", "invalid api key", "api key not valid", "unauthenticated", "unauthorized",
+    )):
         return "INVALID", "Provider rejected the key (authentication failed)."
-    if status == 403 or "permission denied" in message or "forbidden" in message:
+    if status == 403 or any(term in message for term in ("permission_denied", "permission denied", "forbidden")):
         return "FAILED", "Provider denied access; verify key permissions and account access."
-    if status == 429 or "rate limit" in message or "quota" in message:
+    if status == 429 or any(term in message for term in ("rate limit", "quota", "resource_exhausted")):
         return "RATE LIMITED", "Provider is reachable, but rate limit or quota was reported."
-    if any(term in message for term in ("timeout", "timed out", "connection error", "connection refused",
+    if (status == 404 and "model" in message) or "model_decommissioned" in message:
+        return "MODEL UNAVAILABLE", "Choose a supported chat model in Engine & Providers."
+    if status == 408 or isinstance(exc, (TimeoutError, ConnectionError)) or any(term in message for term in ("timeout", "timed out", "connection error", "connection refused",
                                         "name or service not known", "network is unreachable", "urlerror")):
         return "CONNECTION FAILED", "Could not reach the provider; check internet access and retry."
     # Don't echo provider exception bodies because some SDKs include request details.
@@ -162,7 +243,7 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
             clients[name](key)
         elif name == "groq":
             from groq import Groq
-            client = Groq(api_key=key, timeout=timeout)
+            client = Groq(api_key=key, timeout=timeout, max_retries=0)
             try:
                 client.models.list()
             finally:
@@ -171,7 +252,8 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
                     close()
         elif name == "gemini":
             from google import genai
-            client = genai.Client(api_key=key)
+            client = genai.Client(api_key=key, vertexai=False,
+                                  http_options={"timeout": max(1, round(timeout * 1000))})
             try:
                 iterator = iter(client.models.list())
                 next(iterator, None)
@@ -182,7 +264,7 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
         return {"provider": title, "key": mask_api_key(key), "status": "VALID",
                 "detail": "Authenticated API request succeeded."}
     except Exception as exc:  # SDK/network error types differ by provider version.
-        status, detail = _error_status(exc)
+        status, detail = classify_api_error(exc)
         return {"provider": title, "key": mask_api_key(key), "status": status, "detail": detail}
 
 

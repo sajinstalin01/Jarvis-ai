@@ -15,7 +15,8 @@ _LOCK = RLock()
 DEFAULT_VOICE = "Kore"
 AVAILABLE_VOICES = ["Kore", "Aoede", "Charon", "Fenrir", "Leda", "Orus", "Puck", "Zephyr"]
 _DEFAULT = {
-    "hud_style": "core", "brief_enabled": False, "voice": DEFAULT_VOICE,
+    "hud_style": "core", "brief_enabled": False, "briefing_time": "08:00",
+    "briefing_speak": False, "calendar_files": [], "voice": DEFAULT_VOICE,
     "input_device": "", "output_device": "", "wake_word_enabled": False,
     "push_to_talk_enabled": False, "mic_sensitivity": "normal", "plugins": {}, "plugin_config": {},
     "providers": {}, "pipeline": {"stt": "", "llm": "", "tts": ""},

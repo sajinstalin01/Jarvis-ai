@@ -1,5 +1,8 @@
+import os
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import patch
 
 from core.api_key_manager import (
     check_all_api_keys, format_api_status, get_api_keys, mask_api_key, probe_api_key,
@@ -44,6 +47,41 @@ class ApiKeyManagerTests(unittest.TestCase):
         row = probe_api_key("gemini", "invalid-test-key",
                             clients={"gemini": lambda key: (_ for _ in ()).throw(RuntimeError("HTTP 401 unauthorized"))})
         self.assertEqual(row["status"], "INVALID")
+
+    def test_invalid_gemini_key_is_distinguished_from_other_bad_requests(self):
+        def invalid(_):
+            raise RuntimeError("400 INVALID_ARGUMENT: API_KEY_INVALID secret-example")
+
+        row = probe_api_key("gemini", "secret-example", clients={"gemini": invalid})
+        self.assertEqual(row["status"], "INVALID")
+        self.assertNotIn("secret-example", format_api_status([row]))
+        self.assertEqual(mask_api_key("tiny"), "••••")
+
+    def test_dotenv_reload_and_precedence_over_saved_key(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            env_file = Path(directory) / ".env"
+            env_file.write_text('export GEMINI_API_KEY="fresh" # comment\n'
+                                'GEMINI_API_KEYS=["second", "third"] # backup\n'
+                                'GOOGLE_API_KEY=alternate\n', encoding="utf-8-sig")
+            config = {"gemini_api_key": "saved", "api_keys": {"gemini": ["pool"]}}
+            with patch("core.api_key_manager.ENV_FILE", env_file):
+                self.assertEqual(get_api_keys("gemini", config=config),
+                                 ["fresh", "second", "third", "alternate", "pool", "saved"])
+                env_file.write_text("GEMINI_API_KEY=rotated\n", encoding="utf-8")
+                self.assertEqual(get_api_keys("gemini", config=config), ["rotated", "pool", "saved"])
+                with patch.dict(os.environ, {"GEMINI_API_KEY": "process"}):
+                    self.assertEqual(get_api_keys("gemini", config=config), ["process", "pool", "saved"])
+
+    def test_saving_a_new_key_preserves_existing_pools(self):
+        from core.api_key_manager import save_api_settings
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "core.api_key_manager.API_FILE", Path(directory) / "keys.json"
+        ):
+            save_api_settings({"api_keys": {"groq": ["pool-key"]}, "assistant_name": "JARVIS"})
+            save_api_settings({"gemini_api_key": "new-key"})
+            self.assertEqual(get_api_keys("gemini", env={}), ["new-key"])
+            self.assertEqual(get_api_keys("groq", env={}), ["pool-key"])
 
     def test_only_supported_ai_providers_are_registered(self):
         from core.api_key_manager import PROVIDERS

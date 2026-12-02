@@ -8,6 +8,7 @@ import unittest
 import wave
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from core.audio_devices import WAKE_CHIME, play_wave
 from core.studio_speech import render_studio
@@ -43,6 +44,16 @@ class DesktopIntegrationTests(unittest.TestCase):
         config = json.loads(sent.data)
         self.assertFalse(config["store"])
         self.assertEqual(config["generation_config"]["speech_config"][0]["voice"], "Charon")
+
+    def test_studio_retries_the_next_configured_key(self):
+        failure = HTTPError("https://generativelanguage.googleapis.com/", 400, "Bad Request", {},
+                            io.BytesIO(b'{"error":{"reason":"API_KEY_INVALID"}}'))
+        response = io.BytesIO(b'{"steps":[{"type":"model_output","content":[{"type":"audio","data":"d2F2"}]}]}')
+        with patch("core.api_key_manager.get_api_keys", return_value=["old-key", "backup-key"]), patch(
+            "core.studio_speech.urlopen", side_effect=[failure, response]
+        ) as request:
+            self.assertEqual(render_studio("Ready.", {}), b"wav")
+        self.assertEqual(request.call_args.args[0].get_header("X-goog-api-key"), "backup-key")
 
     def test_provider_selection_round_trip_and_background_adapter(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

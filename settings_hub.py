@@ -6,11 +6,128 @@ background workers.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTime, pyqtSignal
 from PyQt6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QLineEdit, QListWidget, QTimeEdit,
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
+
+
+class CalendarSettingsDialog(QDialog):
+    saved = pyqtSignal(bool)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        from features.briefing import briefing_time, calendar_files
+        from memory.config_manager import get_state
+
+        settings = get_state()
+        self.setWindowTitle("Calendar & Briefings")
+        self.setMinimumWidth(500)
+        form = QFormLayout(self)
+        self._files = QListWidget(self)
+        self._files.addItems(calendar_files(settings))
+        form.addRow("Local calendar files", self._files)
+        buttons = QHBoxLayout()
+        add = QPushButton("Add .ics files…", self)
+        add.clicked.connect(self._add_files)
+        remove = QPushButton("Remove selected", self)
+        remove.clicked.connect(self._remove_files)
+        buttons.addWidget(add)
+        buttons.addWidget(remove)
+        buttons.addStretch()
+        form.addRow(buttons)
+
+        self._enabled = QCheckBox("Show once a day while JARVIS is running", self)
+        self._enabled.setChecked(bool(settings.get("brief_enabled")))
+        form.addRow(self._enabled)
+        planned = briefing_time(settings.get("briefing_time"))
+        self._time = QTimeEdit(QTime(planned.hour, planned.minute), self)
+        self._time.setDisplayFormat("HH:mm")
+        form.addRow("Daily time (local)", self._time)
+        self._speak = QCheckBox("Read daily briefings aloud with the local system voice", self)
+        self._speak.setChecked(bool(settings.get("briefing_speak")))
+        form.addRow(self._speak)
+        self._error = QLabel(self)
+        self._error.setWordWrap(True)
+        form.addRow(self._error)
+        actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self)
+        actions.accepted.connect(self._save)
+        actions.rejected.connect(self.reject)
+        form.addRow(actions)
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add calendars", "", "iCalendar (*.ics)")
+        existing = {self._files.item(i).text() for i in range(self._files.count())}
+        self._files.addItems(list(dict.fromkeys(path for path in paths if path not in existing)))
+
+    def _remove_files(self):
+        for item in self._files.selectedItems():
+            self._files.takeItem(self._files.row(item))
+
+    def _save(self):
+        from memory.config_manager import save_all
+
+        enabled = self._enabled.isChecked()
+        try:
+            save_all(brief_enabled=enabled, briefing_time=self._time.time().toString("HH:mm"),
+                     briefing_speak=self._speak.isChecked(),
+                     calendar_files=[self._files.item(i).text() for i in range(self._files.count())])
+        except OSError:
+            self._error.setText("JARVIS could not save calendar settings. Check the local config folder.")
+            return
+        self.saved.emit(enabled)
+        self.accept()
+
+
+class ApiKeysDialog(QDialog):
+    def __init__(self, parent, check):
+        super().__init__(parent)
+        from core.api_key_manager import get_api_keys
+
+        self.setWindowTitle("API Keys")
+        self.setMinimumWidth(500)
+        form = QFormLayout(self)
+        form.addRow(QLabel("Environment and .env keys are tried before saved keys."))
+        self._fields = {}
+        for provider, name in (("groq", "Groq"), ("gemini", "Gemini")):
+            field = QLineEdit(self)
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            field.setPlaceholderText("Leave blank to keep the saved key")
+            form.addRow(f"{name} ({len(get_api_keys(provider))} configured)", field)
+            remove = QCheckBox(f"Remove saved {name} key", self)
+            remove.toggled.connect(field.setDisabled)
+            form.addRow(remove)
+            self._fields[provider] = (field, remove)
+        self._error = QLabel(self)
+        self._error.setWordWrap(True)
+        form.addRow(self._error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self)
+        verify = buttons.addButton("Check configured keys", QDialogButtonBox.ButtonRole.ActionRole)
+        verify.clicked.connect(lambda: self._check(check))
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _check(self, check):
+        self.reject()
+        check()
+
+    def _save(self):
+        from core.api_key_manager import save_api_settings
+
+        updates = {}
+        for provider, (field, remove) in self._fields.items():
+            if remove.isChecked() or field.text().strip():
+                updates[f"{provider}_api_key"] = "" if remove.isChecked() else field.text().strip()
+        try:
+            if updates:
+                save_api_settings(updates)
+        except (OSError, ValueError):
+            self._error.setText("JARVIS could not update config/api_keys.json. Check the file permissions and JSON syntax.")
+            return
+        self.accept()
 
 
 class EngineSettingsDialog(QDialog):
@@ -165,6 +282,9 @@ class SettingsHubOverlay(QWidget):
         self._add_section(layout, "01  ASSISTANT & APPEARANCE", [
             ("Customise assistant", "customise"),
             ("Engine & AI providers", "providers"),
+            ("API Keys", "api_keys"),
+            ("Calendar & Briefings", "calendar"),
+            ("Show daily briefing", "cmd:briefing"),
             ("Audio devices", "audio"),
             ("Font collection", "fonts"),
         ])
