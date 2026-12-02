@@ -61,6 +61,28 @@ class JarvisRemoteTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.commands, ["launch notepad"])
 
+    def test_pair_devices_count_and_rotation_revokes_old_tokens(self):
+        peers = []
+        for label in ("Mobile", "Tablet"):
+            status, result = self.request("/api/pair", "POST", self.token, {"label": label})
+            self.assertEqual(status, 201)
+            peers.append(result["token"])
+        peer_a, peer_b = peers
+        self.assertNotEqual(peer_a, peer_b)
+        _, status = self.request("/api/status", token=peer_a)
+        self.assertEqual(status["devices"], {"paired": 2, "online": 2})
+        self.assertEqual({row["label"] for row in self.remote.devices()}, {"Mobile", "Tablet"})
+        status, _ = self.request("/api/command", "POST", peer_b, {"command": "pause"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.commands, ["pause"])
+        self.request("/api/disconnect", "POST", peer_b)
+        self.assertEqual(len(self.remote.devices()), 1)
+        new_master = self.remote.rotate()
+        self.assertNotEqual(new_master, self.token)
+        self.assertEqual(self.remote.devices(), [])
+        self.assertEqual(self.request("/api/status", token=peer_a)[0], 401)
+        self.assertEqual(self.request("/api/pair", "POST", self.token, {})[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

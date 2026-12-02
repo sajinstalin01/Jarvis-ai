@@ -83,6 +83,19 @@ class ApiKeyManagerTests(unittest.TestCase):
             self.assertEqual(get_api_keys("gemini", env={}), ["new-key"])
             self.assertEqual(get_api_keys("groq", env={}), ["pool-key"])
 
+    def test_managed_provider_pools_can_add_and_remove_saved_keys(self):
+        from core.api_key_manager import save_api_settings, save_key_pools, saved_api_keys
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "core.api_key_manager.API_FILE", Path(directory) / "keys.json"
+        ):
+            save_api_settings({"gemini_api_key": "legacy", "groq_api_key": "unrelated"})
+            save_key_pools({"gemini": ["first", "second", "first"]})
+            self.assertEqual(saved_api_keys("gemini"), ["first", "second"])
+            save_key_pools({"gemini": ["second"]})
+            self.assertEqual(saved_api_keys("gemini"), ["second"])
+            self.assertEqual(saved_api_keys("groq"), ["unrelated"])
+
     def test_only_supported_ai_providers_are_registered(self):
         from core.api_key_manager import PROVIDERS
         self.assertEqual(set(PROVIDERS), {"groq", "gemini"})

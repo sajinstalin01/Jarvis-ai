@@ -39,7 +39,7 @@ class WakeListeningTests(unittest.TestCase):
         self.events = queue.Queue()
         self.results = queue.Queue()
         self.playing = threading.Event()
-        engine = Mock()
+        engine = self.engine = Mock()
         engine.getProperty.return_value = []
         engine.say.side_effect = lambda _text: self.playing.set()
         engine.isBusy.side_effect = self.playing.is_set
@@ -167,7 +167,7 @@ class WakeListeningTests(unittest.TestCase):
             release.wait(2)
             return b"audio"
 
-        def play(_audio, _device, cancelled, _on_level):
+        def play(_audio, _device, cancelled, _on_level, **_):
             if not cancelled():
                 played.set()
 
@@ -187,6 +187,30 @@ class WakeListeningTests(unittest.TestCase):
         with patch("voice_control.render_studio", side_effect=OSError("offline")):
             self.controller.speak("System fallback.", selection=("studio-tts", {}))
             self.assertTrue(self.playing.wait(2))
+
+    def test_system_speech_pause_and_resume_restart_interrupted_utterance(self):
+        self.controller.speak("Saved utterance.")
+        self.assertTrue(self.playing.wait(2))
+        self.controller.pause_speech()
+        until = time.monotonic() + 2
+        while self.playing.is_set() and time.monotonic() < until:
+            time.sleep(0.005)
+        self.assertFalse(self.playing.is_set())
+        self.controller.resume_speech()
+        self.assertTrue(self.playing.wait(2))
+        self.assertEqual(self.engine.say.call_count, 2)
+
+    def test_spoken_confirmation_uses_separate_callback_during_review(self):
+        confirmations = queue.Queue()
+        self.controller.on_confirmation = confirmations.put
+        self.controller.listen_once()
+        self.check_events(("command", "open"), ("command", "close"))
+        self.assertEqual(self.results.get(timeout=2), "time")
+        self.recognizer.recognize_google.return_value = "confirm command"
+        self.assertTrue(self.controller.listen_for_confirmation())
+        self.check_events(("command", "open"), ("command", "close"))
+        self.assertEqual(confirmations.get(timeout=2), "confirm command")
+        self.assertTrue(self.results.empty())
 
 
 class WakeModelSetupTests(unittest.TestCase):

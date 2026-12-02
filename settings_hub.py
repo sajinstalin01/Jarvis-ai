@@ -84,50 +84,88 @@ class CalendarSettingsDialog(QDialog):
 class ApiKeysDialog(QDialog):
     def __init__(self, parent, check):
         super().__init__(parent)
-        from core.api_key_manager import get_api_keys
+        from core.api_key_manager import saved_api_keys
 
-        self.setWindowTitle("API Keys")
+        self.setWindowTitle("API Management")
         self.setMinimumWidth(500)
+        self._pools = {provider: saved_api_keys(provider) for provider in ("groq", "gemini")}
+        self._changed = set()
         form = QFormLayout(self)
-        form.addRow(QLabel("Environment and .env keys are tried before saved keys."))
-        self._fields = {}
-        for provider, name in (("groq", "Groq"), ("gemini", "Gemini")):
-            field = QLineEdit(self)
-            field.setEchoMode(QLineEdit.EchoMode.Password)
-            field.setPlaceholderText("Leave blank to keep the saved key")
-            form.addRow(f"{name} ({len(get_api_keys(provider))} configured)", field)
-            remove = QCheckBox(f"Remove saved {name} key", self)
-            remove.toggled.connect(field.setDisabled)
-            form.addRow(remove)
-            self._fields[provider] = (field, remove)
-        self._error = QLabel(self)
+        hint = QLabel("Add or remove local keys. Environment and .env keys are tried first.")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        self._provider = QComboBox()
+        self._provider.addItem("Groq", "groq")
+        self._provider.addItem("Gemini", "gemini")
+        form.addRow("Provider", self._provider)
+        self._keys = QListWidget()
+        self._keys.setMinimumHeight(120)
+        form.addRow("Saved keys", self._keys)
+        self._entry = QLineEdit()
+        self._entry.setEchoMode(QLineEdit.EchoMode.Password)
+        self._entry.setPlaceholderText("Paste an API key")
+        self._entry.returnPressed.connect(self._add)
+        form.addRow("New key", self._entry)
+        row = QHBoxLayout()
+        add = QPushButton("Add key")
+        add.clicked.connect(self._add)
+        remove = QPushButton("Remove selected")
+        remove.clicked.connect(self._remove)
+        row.addWidget(add)
+        row.addWidget(remove)
+        form.addRow(row)
+        self._error = QLabel()
         self._error.setWordWrap(True)
         form.addRow(self._error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self)
-        verify = buttons.addButton("Check configured keys", QDialogButtonBox.ButtonRole.ActionRole)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        verify = buttons.addButton("Save & check keys", QDialogButtonBox.ButtonRole.ActionRole)
         verify.clicked.connect(lambda: self._check(check))
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+        self._provider.currentIndexChanged.connect(self._refresh)
+        self._refresh()
+
+    def _refresh(self):
+        from core.api_key_manager import mask_api_key
+
+        self._entry.clear()
+        self._keys.clear()
+        self._keys.addItems([mask_api_key(key) for key in self._pools[self._provider.currentData()]])
+
+    def _add(self):
+        key = self._entry.text().strip()
+        provider = self._provider.currentData()
+        if key and key not in self._pools[provider]:
+            self._pools[provider].append(key)
+            self._changed.add(provider)
+        self._refresh()
+
+    def _remove(self):
+        row = self._keys.currentRow()
+        provider = self._provider.currentData()
+        if row >= 0:
+            self._pools[provider].pop(row)
+            self._changed.add(provider)
+            self._refresh()
 
     def _check(self, check):
-        self.reject()
-        check()
+        if self._save():
+            check()
 
     def _save(self):
-        from core.api_key_manager import save_api_settings
+        from core.api_key_manager import save_key_pools
 
-        updates = {}
-        for provider, (field, remove) in self._fields.items():
-            if remove.isChecked() or field.text().strip():
-                updates[f"{provider}_api_key"] = "" if remove.isChecked() else field.text().strip()
+        if self._entry.text().strip():
+            self._add()
         try:
-            if updates:
-                save_api_settings(updates)
+            if self._changed:
+                save_key_pools({provider: self._pools[provider] for provider in self._changed})
         except (OSError, ValueError):
-            self._error.setText("JARVIS could not update config/api_keys.json. Check the file permissions and JSON syntax.")
-            return
+            self._error.setText("JARVIS could not update config/api_keys.json. Check permissions and JSON syntax.")
+            return False
         self.accept()
+        return True
 
 
 class EngineSettingsDialog(QDialog):
@@ -282,7 +320,8 @@ class SettingsHubOverlay(QWidget):
         self._add_section(layout, "01  ASSISTANT & APPEARANCE", [
             ("Customise assistant", "customise"),
             ("Engine & AI providers", "providers"),
-            ("API Keys", "api_keys"),
+            ("API Management", "api_keys"),
+            ("Desktop & Branding", "desktop_preferences"),
             ("Calendar & Briefings", "calendar"),
             ("Show daily briefing", "cmd:briefing"),
             ("Audio devices", "audio"),
@@ -297,7 +336,7 @@ class SettingsHubOverlay(QWidget):
             ("Permission status", "cmd:permissions"),
         ])
         self._add_section(layout, "03  MEMORY, CONTEXT & KNOWLEDGE", [
-            ("Memory manager", "memory"),
+            ("Memory Brain", "memory"),
             ("Knowledge graph", "cmd:graph"),
             ("Local file search & indexing help", "cmd:features"),
             ("Active project list", "cmd:projects"),

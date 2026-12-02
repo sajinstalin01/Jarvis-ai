@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RolexSir · JARVIS Companion</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>JARVIS Companion</h1>
+    <section id="login" aria-label="Pair a device">
+      <label for="key">Pairing key</label><input id="key" type="password" autocomplete="off">
+      <label for="name">Device name (optional)</label><input id="name" maxlength="60" autocomplete="off">
+      <button id="pair">Pair device</button>
+    </section>
+    <section id="panel" aria-label="Desktop controls" hidden>
+      <div id="devices" role="status"></div>
+      <div class="controls">
+        <button id="status">Refresh status</button>
+        <button data-command="dashboard">Show dashboard</button>
+        <button data-command="briefing">Open briefing</button>
+        <button data-command="pause">Pause commands</button>
+        <button data-command="resume">Resume commands</button>
+        <button data-command="stop">Stop current work</button>
+        <button data-command="mute assistant">Mute assistant</button>
+        <button data-command="unmute assistant">Unmute assistant</button>
+        <button id="lock">Lock PC</button>
+      </div>
+      <label for="app">Installed app name</label><input id="app" maxlength="80">
+      <button id="launch">Launch app</button>
+      <button id="disconnect">Disconnect this device</button>
+    </section>
+    <pre id="output" aria-live="polite">Enter the pairing key shown on your desktop.</pre>
+    <footer>By Rolex_key</footer>
+  </main>
+</body>
+</html>

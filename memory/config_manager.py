@@ -17,6 +17,7 @@ AVAILABLE_VOICES = ["Kore", "Aoede", "Charon", "Fenrir", "Leda", "Orus", "Puck",
 _DEFAULT = {
     "hud_style": "core", "brief_enabled": False, "briefing_time": "08:00",
     "briefing_speak": False, "calendar_files": [], "voice": DEFAULT_VOICE,
+    "wake_at_sign_in": False, "hands_free": False, "instagram_url": "https://www.instagram.com/",
     "input_device": "", "output_device": "", "wake_word_enabled": False,
     "push_to_talk_enabled": False, "mic_sensitivity": "normal", "plugins": {}, "plugin_config": {},
     "providers": {}, "pipeline": {"stt": "", "llm": "", "tts": ""},

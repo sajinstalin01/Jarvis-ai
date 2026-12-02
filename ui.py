@@ -52,7 +52,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QGraphicsScene, QGraphicsView,
+    QGraphicsScene, QGraphicsView, QGraphicsOpacityEffect,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
@@ -83,7 +83,7 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "MARK LVI"
+APP_VERSION  = "RolexSir"
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
@@ -2069,8 +2069,9 @@ class AudioDeviceOverlay(_HudOverlay):
 
     _OW = 460
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, input_test=None):
         super().__init__(parent)
+        self._input_test = input_test
         from core.audio_devices import list_devices, DEFAULT_LABEL
         from memory.config_manager import get_input_device, get_output_device
 
@@ -2197,6 +2198,9 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.addSpacing(4)
         self._out_box = _row("SPEAKERS — what JARVIS talks through",
                              "output", get_output_device())
+        refresh = QPushButton("Refresh devices")
+        refresh.clicked.connect(self._refresh_devices)
+        lay.addWidget(refresh)
 
         # ── Output volume, beside the output device ──────────────────────────
         #
@@ -2352,7 +2356,8 @@ class AudioDeviceOverlay(_HudOverlay):
             from core import audio_devices
             try:
                 if kind == "input":
-                    res = audio_devices.measure_input(
+                    test = self._input_test or audio_devices.measure_input
+                    res = test(
                         name,
                         on_level=lambda f: self._level_seen.emit(int(f * 100)))
                     text = f"peak {res['peak']}  —  {res['verdict']}"
@@ -2365,6 +2370,28 @@ class AudioDeviceOverlay(_HudOverlay):
             self._test_result.emit(text, good)
 
         threading.Thread(target=_work, daemon=True, name=f"audio-test-{kind}").start()
+
+    def _refresh_devices(self):
+        from core.audio_devices import DEFAULT_LABEL, list_devices
+
+        if self._active:
+            return
+        for kind, box in (("input", self._in_box), ("output", self._out_box)):
+            selected = box.currentData() or ""
+            box.blockSignals(True)
+            try:
+                box.clear()
+                box.addItem(DEFAULT_LABEL, "")
+                for name in list_devices(kind):
+                    box.addItem(name, name)
+                index = box.findData(selected)
+                if index < 0:
+                    box.addItem(f"{selected} (not connected)", selected)
+                    index = box.count() - 1
+                box.setCurrentIndex(index)
+            finally:
+                box.blockSignals(False)
+        self._volume_follows_device()
 
     def _on_level(self, value: int):
         """A live level, already on the GUI thread thanks to the signal."""
@@ -3975,11 +4002,11 @@ class RemoteKeyOverlay(QWidget):
 
     closed = pyqtSignal()
 
-    _OW, _OH = 400, 465
+    _OW, _OH = 440, 555
 
     def __init__(self, url: str, key: str, auto_login_url: str = "",
                  manual_url: str = "", expiry_secs: int = 600, parent=None,
-                 bind_error: str = ""):
+                 bind_error: str = "", devices=None, stop=None, expires_at=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -3989,7 +4016,8 @@ class RemoteKeyOverlay(QWidget):
                 border-radius: 14px;
             }}
         """)
-        self._expiry          = time.time() + expiry_secs
+        self._expiry          = expires_at if expires_at is not None else time.time() + expiry_secs
+        self._devices = devices
         self._on_new_key      = None
         self._auto_login_url  = auto_login_url
         self._manual_url      = manual_url or url
@@ -4020,6 +4048,14 @@ class RemoteKeyOverlay(QWidget):
         self._qr_label.setStyleSheet(
             "background: white; border-radius: 10px; padding: 4px;"
         )
+        self._qr_opacity = QGraphicsOpacityEffect(self._qr_label)
+        self._qr_opacity.setOpacity(1.0)
+        self._qr_label.setGraphicsEffect(self._qr_opacity)
+        self._qr_fade = QPropertyAnimation(self._qr_opacity, b"opacity", self)
+        self._qr_fade.setDuration(260)
+        self._qr_fade.setStartValue(0.60)
+        self._qr_fade.setEndValue(1.0)
+        self._qr_fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         qr_row = QHBoxLayout()
         qr_row.addStretch()
         qr_row.addWidget(self._qr_label)
@@ -4028,7 +4064,9 @@ class RemoteKeyOverlay(QWidget):
 
         self._update_qr(auto_login_url)
 
-        lay.addWidget(_lbl("Scan with phone camera to connect instantly", 8, color=C.TEXT_DIM))
+        hint = ("Open this session on the JARVIS PC" if self._manual_url.startswith("http://127.0.0.1")
+                else "Scan the QR code in your device’s camera or browser")
+        lay.addWidget(_lbl(hint, 8, color=C.TEXT_DIM))
 
         # THE ONE FAILURE THAT LOOKS LIKE THE SERVER BEING OFF.
         #
@@ -4080,14 +4118,15 @@ class RemoteKeyOverlay(QWidget):
         lay.addWidget(self._url_lbl)
 
         self._key_lbl = QLabel(key)
-        self._key_lbl.setFont(QFont("Courier New", 28, QFont.Weight.Bold))
+        self._key_lbl.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+        self._key_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._key_lbl.setStyleSheet(f"""
             color: {C.ACC};
             background: {C.PANEL2};
             border: 1px solid {C.BORDER_B};
             border-radius: 8px;
             padding: 6px 4px;
-            letter-spacing: 10px;
+            letter-spacing: 0px;
         """)
         self._key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self._key_lbl)
@@ -4097,9 +4136,13 @@ class RemoteKeyOverlay(QWidget):
         self._timer_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
         self._timer_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self._timer_lbl)
+        self._device_lbl = _lbl("0 online · 0 paired", 8, color=C.TEXT_MED)
+        self._device_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self._device_lbl)
 
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
-        new_btn = QPushButton("NEW KEY")
+        new_btn = QPushButton("ROTATE KEY")
+        new_btn.setToolTip("Replace the pairing key and disconnect every browser in this session.")
         new_btn.setFixedHeight(32)
         new_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -4112,6 +4155,10 @@ class RemoteKeyOverlay(QWidget):
         """)
         new_btn.clicked.connect(self._refresh_key)
         btn_row.addWidget(new_btn)
+        if stop:
+            stop_btn = QPushButton("STOP SESSION")
+            stop_btn.clicked.connect(lambda: (stop(), self._do_close()))
+            btn_row.addWidget(stop_btn)
 
         close_btn = QPushButton("DISMISS")
         close_btn.setFixedHeight(32)
@@ -4144,21 +4191,20 @@ class RemoteKeyOverlay(QWidget):
             import qrcode as _qrmod
             from io import BytesIO
             qr = _qrmod.QRCode(
-                box_size=5, border=2,
+                box_size=1, border=4,
                 error_correction=_qrmod.constants.ERROR_CORRECT_M,
             )
             qr.add_data(url)
             qr.make(fit=True)
+            qr.box_size = max(1, 168 // (qr.modules_count + 8))
             img = qr.make_image(fill_color="black", back_color="white")
             buf = BytesIO()
             img.save(buf, format="PNG")
             px = QPixmap()
             px.loadFromData(buf.getvalue())
-            self._qr_label.setPixmap(
-                px.scaled(170, 170,
-                          Qt.AspectRatioMode.KeepAspectRatio,
-                          Qt.TransformationMode.SmoothTransformation)
-            )
+            self._qr_label.setPixmap(px)
+            self._qr_fade.stop()
+            self._qr_fade.start()
         except ImportError:
             self._qr_label.setText("pip install\nqrcode[pil]")
             self._qr_label.setFont(QFont("Courier New", 8))
@@ -4175,29 +4221,23 @@ class RemoteKeyOverlay(QWidget):
     def _tick(self):
         remaining = max(0, int(self._expiry - time.time()))
         m, s = divmod(remaining, 60)
-        self._timer_lbl.setText(f"Key expires in  {m:02d}:{s:02d}")
+        self._timer_lbl.setText(f"Session ends in  {m:02d}:{s:02d}")
+        self._refresh_device_list()
         if remaining == 0:
             self._do_close()
 
     def mark_connected(self) -> None:
-        """Call from any thread when a phone successfully connects."""
-        self._ctimer.stop()
-        self._key_lbl.setText("CONNECTED")
-        self._key_lbl.setStyleSheet(f"""
-            color: {C.GREEN};
-            background: rgba(34,197,94,0.08);
-            border: 2px solid rgba(34,197,94,0.4);
-            border-radius: 8px;
-            padding: 6px 4px;
-            letter-spacing: 4px;
-        """)
-        self._qr_label.setText("✓")
-        self._qr_label.setFont(QFont("Courier New", 54, QFont.Weight.Bold))
-        self._qr_label.setStyleSheet(
-            "color: #00ff88; background: #001a0d; border-radius: 10px;"
-        )
-        self._timer_lbl.setText("Phone connected — JARVIS ready")
-        self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+        self._refresh_device_list()
+
+    def _refresh_device_list(self):
+        details = self._devices() if self._devices else []
+        lines = [f"{sum(row['online'] for row in details)} online · {len(details)} paired"]
+        for row in details[:3]:
+            state = "online" if row["online"] else "idle"
+            lines.append(f"{row['label']} · {row['platform']} · {row['address']} · {state}")
+        if len(details) > 3:
+            lines.append("Type remote devices to see the full list.")
+        self._device_lbl.setText("\n".join(lines))
 
     def _refresh_key(self):
         if self._on_new_key:
@@ -4212,14 +4252,14 @@ class RemoteKeyOverlay(QWidget):
                 self._key_lbl.setText(key)
                 self._auto_login_url = auto
                 self._update_qr(auto or url)
-                self._expiry = time.time() + 600
+                self._expiry = result[5] if len(result) >= 6 else time.time() + 600
                 self._key_lbl.setStyleSheet(f"""
                     color: {C.ACC};
                     background: {C.PANEL2};
                     border: 1px solid {C.BORDER_B};
                     border-radius: 8px;
                     padding: 6px 4px;
-                    letter-spacing: 10px;
+                    letter-spacing: 0px;
                 """)
                 self._timer_lbl.setStyleSheet(
                     f"color: {C.TEXT_MED}; background: transparent;"
@@ -4292,6 +4332,11 @@ class MainWindow(QMainWindow):
         self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_voice_preview = None
+        self.on_input_test = None
+        self.memory_store = None
+        self.remote_devices = None
+        self.rotate_remote_key = None
+        self.stop_remote_session = None
         self.on_voice_chat = None
         self.voice_chat_enabled = None
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
@@ -5037,7 +5082,7 @@ class MainWindow(QMainWindow):
         Never opens a terminal, console, or PowerShell window on any platform.
         """
         import stat as _stat
-        script  = Path(__file__).resolve().parent / "main.py"
+        script  = Path(__file__).resolve().parent / "jarvis.py"
         python  = Path(sys.executable)
         desktop = self._get_desktop_dir()
 
@@ -6241,9 +6286,12 @@ class MainWindow(QMainWindow):
             l.setStyleSheet(f"color: {color}; background: transparent;")
             return l
 
-        lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
+        lay.addWidget(_fl("[F4] Mute  ·  [F8] Stop  ·  [F9] Pause/Resume  ·  [F11] Fullscreen"))
         lay.addStretch()
-        lay.addWidget(_fl("By FatihMakes", C.PRI_DIM))
+        self._credit_label = _fl("", C.PRI_DIM)
+        self._credit_label.setOpenExternalLinks(True)
+        self._refresh_credits()
+        lay.addWidget(self._credit_label)
         return w
 
     def _on_file_selected(self, path: str):
@@ -6280,6 +6328,7 @@ class MainWindow(QMainWindow):
                 "customise": self._open_customize,
                 "providers": self._open_providers,
                 "api_keys": self._open_api_key_settings,
+                "desktop_preferences": self._open_desktop_preferences,
                 "calendar": self._open_calendar_settings,
                 "audio": self._open_audio_devices,
                 "memory": self._open_memory_panel,
@@ -6330,14 +6379,16 @@ class MainWindow(QMainWindow):
         auto   = result[2] if len(result) >= 3 else ""
         manual = result[3] if len(result) >= 4 else url
         berr   = result[4] if len(result) >= 5 else ""
+        expires = result[5] if len(result) >= 6 else None
         if self._remote_overlay:
             self._remote_overlay._do_close()
         cw  = self.centralWidget()
         ow, oh = RemoteKeyOverlay._OW, RemoteKeyOverlay._OH
         ov  = RemoteKeyOverlay(url, key, auto_login_url=auto, manual_url=manual,
                                expiry_secs=600, parent=cw,
-                               bind_error=berr)
-        ov.set_new_key_callback(self.on_remote_clicked)
+                               bind_error=berr, devices=self.remote_devices,
+                               stop=self.stop_remote_session, expires_at=expires)
+        ov.set_new_key_callback(self.rotate_remote_key or self.on_remote_clicked)
         ov.setGeometry(
             (cw.width()  - ow) // 2,
             (cw.height() - oh) // 2,
@@ -6358,8 +6409,8 @@ class MainWindow(QMainWindow):
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
                 try:
-                    winreg.QueryValueEx(key, "JARVIS_AI")
-                    return True
+                    command, _ = winreg.QueryValueEx(key, "JARVIS_AI")
+                    return command == self._windows_startup_command()
                 except FileNotFoundError:
                     return False
                 finally:
@@ -6375,19 +6426,15 @@ class MainWindow(QMainWindow):
     def _toggle_autostart(self):
         currently_on = self._check_autostart()
         try:
-            script = str(Path(__file__).resolve().parent / "main.py")
+            script = str(Path(__file__).resolve().parent / "jarvis.py")
             if _OS == "Windows":
                 import winreg
-                reg = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
-                if currently_on:
-                    winreg.DeleteValue(reg, "JARVIS_AI")
-                else:
-                    pythonw = Path(sys.executable).parent / "pythonw.exe"
-                    exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "JARVIS_AI", 0, winreg.REG_SZ,
-                                      f'"{exe}" "{script}"')
-                winreg.CloseKey(reg)
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as reg:
+                    if currently_on:
+                        winreg.DeleteValue(reg, "JARVIS_AI")
+                    else:
+                        winreg.SetValueEx(reg, "JARVIS_AI", 0, winreg.REG_SZ, self._windows_startup_command())
             elif _OS == "Darwin":
                 plist_dir = Path.home() / "Library" / "LaunchAgents"
                 plist_dir.mkdir(parents=True, exist_ok=True)
@@ -6428,6 +6475,13 @@ class MainWindow(QMainWindow):
                 f"SYS: Auto-start {'enabled' if enabled else 'disabled'}.")
         except Exception as e:
             self._log.append_log(f"ERR: Auto-start failed — {e}")
+
+    @staticmethod
+    def _windows_startup_command():
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        exe = pythonw if pythonw.exists() else Path(sys.executable)
+        script = Path(__file__).resolve().parent / "jarvis.py"
+        return subprocess.list2cmdline([str(exe), str(script), "--startup"])
 
     def _update_autostart_btn(self, enabled: bool):
         if not hasattr(self, '_autostart_btn'):
@@ -6804,7 +6858,7 @@ class MainWindow(QMainWindow):
     # ── Audio devices ────────────────────────────────────────────────────────
 
     def _open_audio_devices(self):
-        ov = AudioDeviceOverlay(parent=self.centralWidget())
+        ov = AudioDeviceOverlay(parent=self.centralWidget(), input_test=self.on_input_test)
         ov.picked.connect(self._on_audio_devices_applied)
         self._centre_overlay(ov)
         self._audio_overlay = ov            # keep a reference so it isn't GC'd
@@ -6839,10 +6893,35 @@ class MainWindow(QMainWindow):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
+    def _refresh_credits(self):
+        from html import escape
+        from desktop_settings import instagram_link
+        from memory.config_manager import get_state
+
+        url = instagram_link(get_state().get("instagram_url") or "")
+        self._credit_label.setText(
+            f'By Rolex_key · <a href="{escape(url, quote=True)}">Instagram</a>' if url else "By Rolex_key"
+        )
+
+    def _open_desktop_preferences(self):
+        from desktop_settings import DesktopPreferencesDialog
+
+        dialog = DesktopPreferencesDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.saved.connect(self._refresh_credits)
+        dialog.open()
+
     def _on_providers_applied(self):
         self._log.append_log("SYS: Engine and voice settings saved.")
 
     def _open_memory_panel(self):
+        if self.memory_store is not None:
+            from desktop_settings import MemoryBrainDialog
+
+            dialog = MemoryBrainDialog(self, self.memory_store)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.open()
+            return
         ov = MemoryOverlay(parent=self.centralWidget())
         self._centre_overlay(ov)
         self._memory_overlay = ov

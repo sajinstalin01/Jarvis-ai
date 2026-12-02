@@ -131,6 +131,7 @@ from open_command import parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
+from core.command_control import HANDS_FREE_DIRECT, control_action, normalize as normalize_command_control
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
 from memory.config_manager import get_state as get_preferences
@@ -177,8 +178,10 @@ class _VoiceCommandRelay(QObject):
     log_requested = pyqtSignal(str)
     reminder_speech_requested = pyqtSignal(str)
     transcript_requested = pyqtSignal(str)
-    answer_requested = pyqtSignal(str, str, bool)
-    error_requested = pyqtSignal(str, bool)
+    answer_requested = pyqtSignal(str, str, bool, int)
+    error_requested = pyqtSignal(str, bool, int)
+    confirmation_ready = pyqtSignal(str)
+    remote_action_requested = pyqtSignal(str)
     workflow_tick_requested = pyqtSignal()
     report_requested = pyqtSignal(object)
 
@@ -187,6 +190,8 @@ class JarvisBridge:
     def __init__(self, ui: JarvisUI):
         self.ui = ui
         self.store = JarvisStore()
+        from memory.memory_manager import all_entries_for_ui
+        self.store.import_legacy_memories(all_entries_for_ui())
         from features.hub import FeatureHub
         self._feature_hub = FeatureHub(ROOT, bridge=self)
         self.app_control = AppControlManager(ui)
@@ -223,8 +228,17 @@ class JarvisBridge:
             self._run_due_workflows_on_ui, Qt.ConnectionType.QueuedConnection
         )
         self._voice_relay.report_requested.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
+        self._voice_relay.confirmation_ready.connect(self._finish_spoken_confirmation, Qt.ConnectionType.QueuedConnection)
+        self._voice_relay.remote_action_requested.connect(self._remote_action_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice = VoiceController(self._voice_transcript, self._voice_status,
                                       review_required=True, on_level=self.ui.set_audio_level)
+        self._voice.on_confirmation = self._voice_relay.confirmation_ready.emit
+        self._commands_paused = False
+        self._command_generation = 0
+        self._deferred_work = []
+        self._spoken_dialog = None
+        self._voice_command_depth = 0
+        self.app_control.voice_confirmation = self._action_voice_confirmation
         self._voice.set_muted(self.ui.muted)
         self.remote = JarvisRemoteServer(self._remote_command, self._remote_status)
         self._reminder_stop = threading.Event()
@@ -240,12 +254,24 @@ class JarvisBridge:
         self.ui.wake_get_state = self._wake_state
         self.ui._win.on_mute_changed = self._voice.set_muted
         self.ui._win.on_voice_preview = self._voice.preview
+        self.ui._win.on_input_test = self._voice.test_microphone
+        self.ui._win.memory_store = self.store
+        self.ui._win.remote_devices = self.remote.devices
+        self.ui._win.rotate_remote_key = lambda: self._remote_overlay_request(rotate=True)
+        self.ui._win.stop_remote_session = self.remote.stop
         self.ui._win.on_voice_chat = self._voice.set_voice_chat
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
         self.ui.on_audio_device_change = self._voice.refresh_devices
         self.ui.get_plugins = self._feature_hub.plugin_ui_list
         self.ui.get_plugin_settings = self._feature_hub.plugin_settings
         self.ui.on_remote_clicked = self._remote_overlay_request
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        self._control_shortcuts = []
+        for key, callback in (("F8", lambda: self._apply_command_control("stop")), ("F9", self.toggle_pause)):
+            shortcut = QShortcut(QKeySequence(key), self.ui._win)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.activated.connect(callback)
+            self._control_shortcuts.append(shortcut)
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
         self.ui.write_log("SYS: PyQt6 HUD connected to Groq/Gemini, local memory, app launcher and PC controls.")
@@ -311,19 +337,125 @@ class JarvisBridge:
         try:
             if self.ui.muted:
                 return
-            answer = QMessageBox.question(
-                self.ui._win, "Review voice command",
-                "JARVIS heard:\n\n" + str(text)[:1000] + "\n\nRun this command?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer == QMessageBox.StandardButton.Yes and not self.ui.muted:
-                response_pending = self.handle_command(text, voice_turn=True)
+            if control_action(text):
+                self.handle_command(text)
+                return
+            if self._commands_paused:
+                self.ui.write_log("SYS: Commands are paused. Say ‘resume’ to continue.")
+                return
+            detail = "JARVIS heard:\n\n" + str(text)[:1000] + "\n\nRun this command?"
+            hands_free = bool(get_preferences().get("hands_free"))
+            if hands_free:
+                approved = (normalize_command_control(text) in HANDS_FREE_DIRECT
+                            or self._confirm_spoken("Review voice command", detail))
+            else:
+                answer = QMessageBox.question(self.ui._win, "Review voice command", detail,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                approved = answer == QMessageBox.StandardButton.Yes
+            if approved and not self.ui.muted and not self._commands_paused:
+                self._voice_command_depth += 1
+                try:
+                    response_pending = self.handle_command(text, voice_turn=True)
+                finally:
+                    self._voice_command_depth -= 1
             else:
                 self.ui.write_log("VOICE: Command discarded after review.")
         finally:
             if not response_pending:
                 self._voice.finish_review()
+
+    def _action_voice_confirmation(self, title, detail):
+        if self._voice_command_depth and get_preferences().get("hands_free") and not self.ui.muted:
+            return self._confirm_spoken(title, detail)
+        return None
+
+    def _confirm_spoken(self, title, detail):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QMessageBox
+
+        if self.tray:
+            self.tray.show_window()
+        dialog = QMessageBox(self.ui._win)
+        dialog.setWindowTitle(title)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(detail)
+        dialog.setInformativeText("Say ‘confirm command’ or ‘cancel command’, or use the buttons.")
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        deadline = QTimer(dialog)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(lambda: dialog.done(QMessageBox.StandardButton.No.value))
+        self._spoken_dialog = dialog
+        try:
+            self._voice.listen_for_confirmation(f"{title}. {detail[:160]} Use your approval or cancellation phrase.")
+            deadline.start(35000)
+            return dialog.exec() == QMessageBox.StandardButton.Yes.value
+        finally:
+            deadline.stop()
+            self._voice.end_confirmation()
+            self._spoken_dialog = None
+            dialog.deleteLater()
+
+    def _finish_spoken_confirmation(self, text):
+        from PyQt6.QtWidgets import QMessageBox
+
+        dialog = self._spoken_dialog
+        if dialog is None:
+            return
+        heard = normalize_command_control(text)
+        if heard == "confirm command":
+            dialog.done(QMessageBox.StandardButton.Yes.value)
+        elif heard in {"cancel command", "stop"}:
+            dialog.done(QMessageBox.StandardButton.No.value)
+        else:
+            self._voice.listen_for_confirmation()
+
+    def toggle_pause(self):
+        self._apply_command_control("resume" if self._commands_paused else "pause")
+
+    def _apply_command_control(self, action):
+        if action == "pause speech":
+            self._voice.pause_speech()
+            text = "Speech paused. Say or type ‘resume speech’ to continue."
+        elif action == "resume speech":
+            self._voice.resume_speech()
+            text = "Speech resumed."
+        elif action == "stop speech":
+            self._voice.stop()
+            text = "Speech stopped."
+        elif action == "pause":
+            self._commands_paused = True
+            self._voice.pause_speech()
+            self._voice.finish_review()
+            self.app_control.cancel_pending()
+            if self._spoken_dialog:
+                self._spoken_dialog.reject()
+            text = "Commands and speech paused. Say or type ‘resume’ to continue."
+        elif action == "resume":
+            self._commands_paused = False
+            self._voice.resume_speech()
+            pending, self._deferred_work = self._deferred_work, []
+            for callback, args in pending:
+                callback(*args)
+            text = "Commands and speech resumed."
+        else:
+            self._command_generation += 1
+            self._deferred_work.clear()
+            if self._spoken_dialog:
+                self._spoken_dialog.reject()
+            active = QApplication.activeModalWidget()
+            from PyQt6.QtWidgets import QMessageBox
+            if isinstance(active, QMessageBox):
+                active.reject()
+            self.app_control.cancel_pending()
+            self._voice.cancel_capture()
+            self._voice.stop()
+            if self._commands_paused:
+                self._voice.pause_speech()
+            self.ui.set_state("LISTENING")
+            text = "Pending work and speech stopped."
+        self.ui.write_log("SYS: " + text)
+        return text
 
     def _ptt_enable(self, enabled):
         return "window" if enabled else ""
@@ -372,6 +504,11 @@ class JarvisBridge:
         normalized = command.strip().lower()
         if normalized in ("status", "pc status"):
             return json.dumps(self._remote_status(), ensure_ascii=False)
+        if normalized in {"dashboard", "briefing", "mute assistant", "unmute assistant"} or control_action(normalized):
+            self._voice_relay.remote_action_requested.emit(normalized)
+            return "Action requested on the desktop."
+        if self._commands_paused:
+            return "Desktop commands are paused. Resume them before requesting an action."
         if normalized in ("lock", "lock screen", "pc lock"):
             return lock_screen()[1]
         if normalized.startswith("launch ") and launch_app:
@@ -381,33 +518,59 @@ class JarvisBridge:
             return msg
         return "Remote command rejected."
 
-    def _remote_overlay_request(self):
+    def _remote_action_on_ui(self, command):
+        if command in {"dashboard", "briefing"}:
+            if self.tray:
+                self.tray.show_window()
+            else:
+                self.ui._win.showNormal()
+                self.ui._win.activateWindow()
+            if command == "briefing":
+                self.handle_command("briefing")
+        elif command in {"mute assistant", "unmute assistant"}:
+            self.ui._win._set_muted(command == "mute assistant")
+        elif action := control_action(command):
+            self._apply_command_control(action)
+
+    def _remote_overlay_request(self, *, rotate=False):
         """Start a short-lived companion session; LAN binding gets a direct confirmation."""
         cert=os.getenv("JARVIS_TLS_CERT","").strip(); key=os.getenv("JARVIS_TLS_KEY","").strip()
         allow_lan=False; bind_error=""
         try:
             from PyQt6.QtWidgets import QMessageBox
-            if cert and key:
+            if self.remote.running:
+                token = self.remote.rotate() if rotate else self.remote.token
+                allow_lan = self.remote.scheme == "https"
+            elif cert and key:
                 answer=QMessageBox.question(self.ui._win,"Enable JARVIS remote access",
-                    "Allow another device on your local network to connect over HTTPS for this 10-minute session?\n\nThe session key grants access to status, lock screen, and allow-listed app launch.",
+                    "Allow devices on your local network to pair over HTTPS for 10 minutes?\n\nKeep the pairing key private. The companion can view status, run its desktop controls, lock the PC and open allow-listed apps.",
                     QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No)
                 allow_lan=answer==QMessageBox.StandardButton.Yes
             else:
                 bind_error="LAN pairing needs trusted TLS files configured as JARVIS_TLS_CERT and JARVIS_TLS_KEY; this session is loopback-only."
-            if self.remote.running: self.remote.stop()
-            token=self.remote.start(allow_lan=allow_lan,certfile=cert or None,keyfile=key or None)
+            if not self.remote.running:
+                token=self.remote.start(allow_lan=allow_lan,certfile=cert or None,keyfile=key or None)
+            if not token:
+                return None
+            if not allow_lan and not (cert and key):
+                bind_error="LAN pairing needs trusted TLS files configured as JARVIS_TLS_CERT and JARVIS_TLS_KEY; this session is loopback-only."
             host="127.0.0.1"
             if allow_lan:
-                import socket
-                sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-                try:
-                    sock.connect(("192.0.2.1",80)); host=sock.getsockname()[0]
-                finally: sock.close()
+                configured = os.getenv("JARVIS_LAN_HOST", "").strip()
+                if configured:
+                    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", configured):
+                        raise ValueError("JARVIS_LAN_HOST must be a DNS name or IPv4 address.")
+                    host = configured
+                else:
+                    import socket
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                        sock.connect(("192.0.2.1", 80))
+                        host = sock.getsockname()[0]
             base=f"{self.remote.scheme}://{host}:{self.remote.port}/"
-            auto=base+"?token="+urllib.parse.quote(token)
+            auto=base+"#pair="+urllib.parse.quote(token)
             if bind_error: self.ui.write_log("REMOTE: "+bind_error)
-            return (base,token,auto,base,bind_error)
+            return (base,token,auto,base,bind_error,self.remote.token_expires_at)
         except Exception as exc:
             self.ui.write_log("REMOTE: Could not start companion session — "+str(exc))
             return None
@@ -433,8 +596,8 @@ class JarvisBridge:
         # Current prompt is stored before routing; generate_response appends it separately.
         if context and context[-1].get("role") == "user":
             context.pop()
-        memories = self.store.list_memories(limit=8)
-        saved = "\n".join(f"- {m['content']}" for m in memories if m.get("content"))
+        memories = self.store.relevant_memories(query)
+        saved = "\n".join(f"- {m['content'][:600]}" for m in memories if m.get("content"))
         # Add the selected local project as context, without indexing or uploading its files.
         try:
             feature_hub = getattr(self, "_feature_hub", None)
@@ -567,10 +730,8 @@ class JarvisBridge:
             self.remote.stop()
             return "Authenticated remote API stopped; access token discarded."
         if p in {"remote server start", "start remote server"}:
-            token = self.remote.start(allow_lan=False)
-            return (f"Authenticated remote API started on this PC only: http://127.0.0.1:{self.remote.port}\n"
-                    f"Bearer token (keep private): {token}\n"
-                    "Allowed actions: status, lock screen, launch <app>. Use 'remote server stop' when finished.")
+            self.ui._win._open_remote()
+            return "Open the companion from the desktop pairing panel. The pairing key is shown in that panel."
         if p.startswith("remember "):
             fact = raw[9:].strip()
             if not fact: return "Tell me what to remember after 'remember'."
@@ -674,22 +835,36 @@ class JarvisBridge:
         prompt = str(text or "").strip()
         if not prompt:
             return
+        if action := control_action(prompt):
+            self._apply_command_control(action)
+            return False
+        if self._commands_paused:
+            self.ui.write_log("SYS: Commands are paused. Type or say ‘resume’ to continue.")
+            return False
+        generation = self._command_generation
         command = prompt.casefold().rstrip("?.!").strip()
         if command in API_STATUS_COMMANDS:
             if not self._api_check_lock.acquire(blocking=False):
                 self.ui.write_log("SYS: API key health check is already running.")
                 return False
             self.ui.set_state("THINKING")
-            threading.Thread(target=self._api_report, args=(voice_turn,), daemon=True,
+            threading.Thread(target=self._api_report, args=(voice_turn, generation), daemon=True,
                              name="JarvisApiCheck").start()
             return True
         if command in CALENDAR_COMMANDS:
             day = dt.date.today() + dt.timedelta(days=command.endswith("tomorrow"))
             self.ui.set_state("THINKING")
             threading.Thread(target=self._calendar_report,
-                             args=(day, CALENDAR_COMMANDS[command], voice_turn), daemon=True,
+                             args=(day, CALENDAR_COMMANDS[command], voice_turn, generation), daemon=True,
                              name="JarvisCalendarReport").start()
             return True
+        if command in {"remote devices", "paired devices"}:
+            devices = self.remote.devices()
+            overview = f"{sum(device['online'] for device in devices)} online · {len(devices)} paired"
+            rows = [f"{device['label']} · {device['platform']} · {device['address']}"
+                    for device in devices]
+            self.ui.show_content("Remote devices", "\n".join([overview, *rows]))
+            return False
         self._remember_history("BOSS", prompt)
         try:
             learned = learn_from_message(self.store, prompt)
@@ -716,10 +891,9 @@ class JarvisBridge:
                 self._remember_history("JARVIS", local)
                 self._log_answer(local)
                 return
-            context, memories = self._context(prompt)
             threading.Thread(
                 target=self._generate_response_worker,
-                args=(prompt, context, memories, voice_turn),
+                args=(prompt, voice_turn, generation),
                 daemon=True,
                 name="JarvisAIResponse",
             ).start()
@@ -731,9 +905,10 @@ class JarvisBridge:
                 self.ui.set_state("LISTENING")
         return async_started
 
-    def _generate_response_worker(self, prompt, context, memories, voice_turn=False):
+    def _generate_response_worker(self, prompt, voice_turn, generation):
         """Perform provider I/O off-thread and return results through Qt signals."""
         try:
+            context, memories = self._context(prompt)
             primary, settings = selected_provider("llm")
             model = settings.get("model") or None
             answer, provider = generate_response(
@@ -742,22 +917,34 @@ class JarvisBridge:
                 gemini_model=model if primary == "gemini" else None,
                 timeout=20,
             )
-            self._remember_history("JARVIS", answer)
-            self._voice_relay.answer_requested.emit(str(answer), str(provider or ""), voice_turn)
+            self._voice_relay.answer_requested.emit(str(answer), str(provider or ""), voice_turn, generation)
         except Exception as exc:
             self._voice_relay.error_requested.emit(
-                f"{type(exc).__name__}: {exc}", voice_turn
+                f"{type(exc).__name__}: {exc}", voice_turn, generation
             )
 
-    def _ai_answer_on_ui(self, answer, provider, voice_turn=False):
+    def _ignore_or_defer(self, generation, callback, args):
+        if generation is not None and generation != self._command_generation:
+            return True
+        if self._commands_paused:
+            self._deferred_work.append((callback, args))
+            return True
+        return False
+
+    def _ai_answer_on_ui(self, answer, provider, voice_turn, generation):
+        if self._ignore_or_defer(generation, self._ai_answer_on_ui, (answer, provider, voice_turn, generation)):
+            return
         try:
+            self._remember_history("JARVIS", answer)
             self._log_answer(str(answer), str(provider or ""))
             self.ui.set_state("LISTENING")
         finally:
             if voice_turn:
                 self._voice.finish_review()
 
-    def _ai_error_on_ui(self, message, voice_turn=False):
+    def _ai_error_on_ui(self, message, voice_turn, generation):
+        if self._ignore_or_defer(generation, self._ai_error_on_ui, (message, voice_turn, generation)):
+            return
         try:
             self.ui.write_log("ERR: " + str(message))
             self.ui.set_state("LISTENING")
@@ -766,6 +953,8 @@ class JarvisBridge:
                 self._voice.finish_review()
 
     def _show_report(self, report: DesktopReport):
+        if not report.scheduled and self._ignore_or_defer(report.generation, self._show_report, (report,)):
+            return
         try:
             self.ui.show_content(report.title, report.text)
             if report.scheduled and self.tray:
@@ -778,7 +967,7 @@ class JarvisBridge:
             if report.voice_turn:
                 self._voice.finish_review()
 
-    def _api_report(self, voice_turn):
+    def _api_report(self, voice_turn, generation):
         try:
             text = format_api_status(check_all_api_keys())
         except Exception:
@@ -786,9 +975,9 @@ class JarvisBridge:
         finally:
             self._api_check_lock.release()
         if not self._reminder_stop.is_set():
-            self._voice_relay.report_requested.emit(DesktopReport("API key health", text, voice_turn))
+            self._voice_relay.report_requested.emit(DesktopReport("API key health", text, voice_turn, generation=generation))
 
-    def _calendar_report(self, day, include_tasks, voice_turn):
+    def _calendar_report(self, day, include_tasks, voice_turn, generation):
         settings = get_preferences()
         title = "Daily briefing" if include_tasks else "Calendar"
         try:
@@ -798,7 +987,7 @@ class JarvisBridge:
             text = "Could not prepare the agenda. Check your calendar files and local settings."
         if not self._reminder_stop.is_set():
             self._voice_relay.report_requested.emit(DesktopReport(
-                title, text, voice_turn, speak=include_tasks and bool(settings.get("briefing_speak")),
+                title, text, voice_turn, speak=include_tasks and bool(settings.get("briefing_speak")), generation=generation,
             ))
 
     def _briefing_tick(self):
@@ -839,7 +1028,7 @@ class JarvisBridge:
 
 def main():
     app = QApplication.instance() or QApplication([])
-    app.setApplicationName("J.A.R.V.I.S.")
+    app.setApplicationName("JARVIS — RolexSir")
     # Load user-owned fonts before any widgets are built. Missing fonts safely
     # fall back to the system font without blocking startup.
     load_custom_fonts()
@@ -853,7 +1042,14 @@ def main():
         print(f"[Fonts] Font menu unavailable: {exc}")
     bridge = JarvisBridge(ui)
     from system_tray import install_system_tray
-    bridge.tray = install_system_tray(ui._win, lambda: bridge.handle_command("briefing"))
+    bridge.tray = install_system_tray(ui._win, lambda: bridge.handle_command("briefing"),
+                                      stop=lambda: bridge._apply_command_control("stop"), pause=bridge.toggle_pause)
+    if "--startup" in sys.argv[1:] and get_preferences().get("wake_at_sign_in"):
+        if wake_word_ready():
+            bridge._wake_toggle(True)
+            ui._win._refresh_wake_btns()
+        else:
+            ui.write_log("VOICE: Download the wake model in Controls to use wake listening at sign-in.")
     # Keep references alive for Qt's lifetime and clean up the local API.
     ui._bridge = bridge
     app.aboutToQuit.connect(bridge.shutdown)

@@ -6,6 +6,7 @@ import math
 import struct
 import wave
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_LABEL = "System default"
@@ -42,14 +43,27 @@ def list_devices(kind="input"):
         return []
 
 
-def _resolve(audio, label, kind):
+def _resolve(audio, label, kind, *, partial=False):
     if not label or str(label).casefold() == DEFAULT_LABEL.casefold():
         return None
     devices = list(_devices(audio, kind))
-    wanted = str(label).casefold()
-    for index, name, qualified in devices:
-        if wanted == qualified.casefold() or wanted == name.casefold():
-            return index
+    wanted = str(label).strip().casefold()
+    if wanted.isdigit() and any(index == int(wanted) for index, _, _ in devices):
+        return int(wanted)
+    qualified = [index for index, _, display in devices if wanted == display.casefold()]
+    if qualified:
+        return qualified[0]
+    matching = [(index, name) for index, name, _ in devices if wanted == name.casefold()]
+    if not matching and partial:
+        matching = [(index, name) for index, name, _ in devices if wanted in name.casefold()]
+    if matching and len({name.casefold() for _, name in matching}) == 1:
+        try:
+            default = getattr(audio, f"get_default_{kind}_device_info")()["index"]
+        except (OSError, KeyError):
+            default = None
+        return next((index for index, _ in matching if index == default), matching[0][0])
+    if matching:
+        raise OSError(f"More than one {kind} matches. Select a full device name in Audio Devices.")
     raise OSError(f"{kind.capitalize()} device is unavailable. Select a device in Audio Devices.")
 
 
@@ -58,7 +72,73 @@ def resolve_input(name):
         return _resolve(audio, name, "input")
 
 
-def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None):
+@dataclass
+class InputCapture:
+    stream: object
+    rate: int
+    channels: int
+    name: str
+
+    def read(self, size):
+        data = self.stream.read(size, exception_on_overflow=False)
+        if self.channels == 1:
+            return data
+        from audioop import tomono
+
+        return tomono(data, 2, 0.5, 0.5)
+
+
+@contextmanager
+def open_input(device="", *, sample_rate=None, chunk_size=1024, use_default_if_missing=False,
+               partial=False, on_status=None):
+    """Open a usable 16-bit stream and present mono frames to voice recognition."""
+    try:
+        with _portaudio() as audio:
+            try:
+                index = _resolve(audio, device, "input", partial=partial)
+            except OSError:
+                if not use_default_if_missing:
+                    raise
+                index = None
+                if on_status:
+                    on_status("Saved microphone is unavailable. Using the system default microphone.")
+            if index is None:
+                try:
+                    default = audio.get_default_input_device_info()
+                except OSError as exc:
+                    raise OSError("No default microphone. Select an available input in Audio Devices.") from exc
+                index = int(default["index"])
+                info = default
+            else:
+                info = audio.get_device_info_by_index(index)
+            fmt = audio.get_format_from_width(2)
+            rates = tuple(dict.fromkeys(rate for rate in (
+                sample_rate, int(info.get("defaultSampleRate") or 48000), 48000, 44100, 16000
+            ) if rate and 8000 <= rate <= 192000))
+            channels = (1, 2) if info.get("maxInputChannels", 0) >= 2 else (1,)
+            stream = None
+            last_error = None
+            for rate in rates:
+                for count in channels:
+                    try:
+                        stream = audio.open(format=fmt, channels=count, rate=rate, input=True,
+                                            input_device_index=index, frames_per_buffer=chunk_size)
+                        break
+                    except OSError as exc:
+                        last_error = exc
+                if stream is not None:
+                    break
+            if stream is None:
+                raise OSError("Could not open the microphone. Check OS microphone permissions, try a different input, or close another app using it.") from last_error
+            try:
+                yield InputCapture(stream, rate, count, str(info["name"]))
+            finally:
+                stream.close()
+    except ImportError as exc:
+        raise RuntimeError("Microphone capture needs PyAudio and PortAudio. Run the JARVIS setup script.") from exc
+
+
+def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, wait=None):
     with _portaudio() as audio:
         index = _resolve(audio, device, "output")
         fmt = audio.get_format_from_width(width)
@@ -84,6 +164,8 @@ def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None):
             for start in range(0, len(frames), step):
                 if cancelled():
                     break
+                if wait and not wait():
+                    break
                 block = frames[start:start + step]
                 stream.write(block)
                 if on_level and width == 2:
@@ -99,14 +181,14 @@ def _level(frames):
     return min(1.0, math.sqrt(sum(squares) / max(1, len(squares))) / 8192)
 
 
-def play_wave(source, device="", cancelled=lambda: False, on_level=None):
+def play_wave(source, device="", cancelled=lambda: False, on_level=None, *, wait=None):
     if cancelled():
         return
     source = io.BytesIO(source) if isinstance(source, bytes) else str(source)
     with wave.open(source, "rb") as wav:
         frames = wav.readframes(wav.getnframes())
         _play_pcm(frames, wav.getframerate(), wav.getsampwidth(), wav.getnchannels(),
-                  device, cancelled, on_level)
+                  device, cancelled, on_level, wait)
 
 
 def play_tone(device=""):
@@ -119,24 +201,14 @@ def play_tone(device=""):
 
 def measure_input(device="", on_level=None):
     try:
-        with _portaudio() as audio:
-            index = _resolve(audio, device, "input")
-            info = (audio.get_default_input_device_info() if index is None
-                    else audio.get_device_info_by_index(index))
-            rate = int(info["defaultSampleRate"])
-            size = rate // 20
-            stream = audio.open(format=audio.get_format_from_width(2), channels=1,
-                                rate=rate, input=True, input_device_index=index,
-                                frames_per_buffer=size)
+        with open_input(device) as capture:
+            size = capture.rate // 20
             peak = 0.0
-            try:
-                for _ in range(60):
-                    level = _level(stream.read(size, exception_on_overflow=False))
-                    peak = max(peak, level)
-                    if on_level:
-                        on_level(level)
-            finally:
-                stream.close()
+            for _ in range(60):
+                level = _level(capture.read(size))
+                peak = max(peak, level)
+                if on_level:
+                    on_level(level)
         return {"ok": peak > 0.01, "peak": round(peak, 4),
                 "verdict": "Input detected" if peak > 0.01 else "No clear input detected"}
     except Exception as exc:

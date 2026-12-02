@@ -32,7 +32,7 @@ PC-control permissions for desktop input, window management, system settings and
 1. Install Python 3.10+ and Git; enable **Add Python to PATH**.
 2. Clone: `git clone https://github.com/sajinstalin01/Jarvis-ai.git`
 3. Run `run_windows.bat`.
-4. To enable AI chat, open **Settings → API Keys** or add `GROQ_API_KEY` or `GEMINI_API_KEY` to the local `.env` file. Local features work without a cloud key.
+4. To enable AI chat, open **Settings → API Management** or add `GROQ_API_KEY` or `GEMINI_API_KEY` to the local `.env` file. Local features work without a cloud key.
 5. Use `api status` to check the configured keys. Key changes are picked up on the next request.
 
 Manual setup:
@@ -111,14 +111,18 @@ On desktops with a system tray, right-click the JARVIS icon for **Show/Hide JARV
 
 ## Remote control (opt-in)
 
-Use **Remote Control** in the sidebar to start a temporary session and show a responsive companion page with status, lock, and allow-listed app launch controls. JARVIS generates a random bearer token in memory; the session expires and the server stops after 10 minutes. LAN access requires `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY` pointing to a trusted certificate/key pair, then a separate confirmation in JARVIS. Without TLS configured, the server stays loopback-only. Stopping or refreshing the session revokes its key.
+Open **Controls → Remote Access** and scan the QR code or enter the pairing key in the companion page. The browser companion works on phones, tablets, and computers that can reach the JARVIS host. The default session is accessible only on the host PC. For other devices on your local network, set trusted certificate and key paths in `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY`, then approve LAN access on the desktop. Set `JARVIS_LAN_HOST` if a DNS name on your certificate should be used in the QR URL.
 
-Authenticated API:
-- `GET /api/status` — basic system metrics.
-- `POST /api/command` with JSON `{"command":"launch notepad"}` — allow-listed app launch.
-- Supported remote commands: `status`, `launch <app>`, `lock screen`.
+The companion can show system status, open the dashboard or briefing, manage JARVIS mute and stop/pause/resume controls, lock the PC, and launch allow-listed apps. Pairing lasts ten minutes. Each browser receives its own session credential. The desktop pairing panel shows counts and recent device labels, platform and address. Type `remote devices` for the full list. **Rotate Key** disconnects paired browsers and replaces the pairing key. **Stop Session** ends remote access.
 
-The companion page sends the token in the HTTP `Authorization: Bearer <token>` header and removes it from the address after storing it in that browser's local storage. The remote API intentionally rejects shell commands, arbitrary URLs, remote file access, shutdown/restart, and other unrestricted actions. LAN connections use HTTPS and require a certificate trusted by the connecting device. Do not forward the port from your router. A Windows firewall prompt may appear.
+## Desktop, memory and voice controls
+
+- **Audio Devices** lists current microphone and speaker endpoints. Select the microphone you intend to use and click **TEST**. JARVIS negotiates a supported sample rate, converts stereo microphones to mono, and releases wake listening while the test uses the device. Use **Refresh devices** after plugging in a new device. With push-to-talk, wait for the “Speak now” status after calibration.
+- **Desktop & Branding** lets you edit the Instagram link beside **By Rolex_key**, enable spoken confirmations, and opt into listening for the wake word at Windows sign-in. To use sign-in wake listening, enable **Auto-start** and download the wake model first.
+- **Hands-free controls** keep the app’s permission checks. Common read-only requests can run directly when hands-free mode is enabled. For other requests, review the recognized command and say `confirm command` or `cancel command`. The app prepares messaging drafts for review in the messaging app.
+- **Pause and stop** work from the dashboard, tray, or authenticated companion. Use `pause` and `resume` for commands and speech, `pause speech` and `resume speech` for playback alone, or `stop` to drop pending replies, local drafts awaiting confirmation, scheduled typing, and speech. Inside the dashboard, F8 stops and F9 toggles pause. System speech restarts the interrupted utterance on resume. Operations already completed in other apps stay with those apps.
+- **Memory Brain** searches and pages through the same SQLite memories used by `remember`. Storage grows with available disk space. Only a small, relevant selection goes into AI chat prompts.
+- **API Management** allows separate Groq and Gemini key pools. Keys are masked in the panel, and the health check reports their status.
 
 ## Conversation memory and real-time voice chat
 
@@ -136,7 +140,7 @@ JARVIS accepts ordinary typed questions and requests in the chat input; unrecogn
 
 - **Automatic memory evolution:** high-confidence explicit statements such as "I prefer dark mode", "My name is ...", "I'm building ...", and "I use ..." can update a local SQLite memory. The learner intentionally skips questions, general conversation, secrets/credentials, and sensitive personal topics. Learning can be controlled with `memory auto status`, `memory auto off`, and `memory auto on`. Review/remove entries with `memories` and `forget memory <id>`. Data remains local.
 - **Live API health:** `api status` or `api check` makes an authenticated test request for each configured Groq and Gemini key. Reports distinguish valid, invalid, permission/connection failure, rate limiting, and missing credentials. Values are always masked; key contents are never printed.
-- **Key precedence:** process environment values take priority over the same variables in `.env`. File and environment keys are tried before the saved JSON pool and single keys. `GOOGLE_API_KEY` is accepted for Gemini. To replace a single saved key, open **Settings → API Keys**.
+- **Key precedence:** process environment values take priority over the same variables in `.env`. File and environment keys are tried before the saved JSON pool and single keys. `GOOGLE_API_KEY` is accepted for Gemini. To replace a single saved key, open **Settings → API Management**.
 - **Gemini model:** the default chat model is `gemini-3.5-flash-lite`. Older configurations that specify `gemini-2.5-flash` use its replacement automatically.
 - **Multiple API keys per provider:** no application-level key-count limit is imposed. Add `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, etc. and corresponding `GEMINI_API_KEY_2` variables in your local ignored `.env`, or use `"api_keys": {"groq": ["key1", "key2"], "gemini": ["key1", "key2"]}` in ignored local `config/api_keys.json`. Single-key legacy fields continue to work. JARVIS tries the preferred chat provider’s key pool before falling back to the other provider.
 - **API commands:** `api keys` lists per-provider key counts without showing secrets; `api status` checks every configured key live.

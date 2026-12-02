@@ -190,6 +190,29 @@ def get_api_keys(provider: str, *, config: dict[str, Any] | None = None,
     return unique
 
 
+def saved_api_keys(provider: str) -> list[str]:
+    return get_api_keys(provider, env={})
+
+
+def save_key_pools(pools: dict[str, list[str]]) -> None:
+    """Replace selected local pools and carry forward every other setting."""
+    with _CONFIG_LOCK:
+        stored = _read_config().get("api_keys", {})
+        saved = dict(stored) if isinstance(stored, dict) else {}
+        updates: dict[str, Any] = {}
+        for provider, keys in pools.items():
+            name = _provider_name(provider)
+            definition = PROVIDERS[name]
+            base = definition["env"]
+            for alias in (name, base, base.casefold(), base.lower() + "s"):
+                saved.pop(alias, None)
+            clean = (_clean_key(item) for item in keys if isinstance(item, str))
+            saved[name] = list(dict.fromkeys(item for item in clean if item))
+            for legacy in definition["legacy"]:
+                updates[legacy] = ""
+        save_api_settings({"api_keys": saved, **updates})
+
+
 def mask_api_key(key: str) -> str:
     value = str(key or "")
     if not value:

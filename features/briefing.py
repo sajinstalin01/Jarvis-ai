@@ -12,6 +12,7 @@ class DesktopReport:
     voice_turn: bool = False
     scheduled: bool = False
     speak: bool = False
+    generation: int | None = None
 
 
 def briefing_time(value) -> time:

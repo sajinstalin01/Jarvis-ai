@@ -4,15 +4,19 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 
 class JarvisTray(QObject):
-    def __init__(self, window, show_briefing):
+    def __init__(self, window, show_briefing, *, stop=None, pause=None):
         super().__init__(window)
         self.window = window
         self._icon = QSystemTrayIcon(window.windowIcon(), self)
-        self._icon.setToolTip("J.A.R.V.I.S.")
+        self._icon.setToolTip("JARVIS — RolexSir")
         menu = QMenu(window)
         self._visibility = menu.addAction("Hide JARVIS", self._toggle_window)
         self._mute = menu.addAction("Mute microphone and speech", window._toggle_mute)
         menu.addAction("Show daily briefing", self._briefing_action(show_briefing))
+        if stop:
+            menu.addAction("Stop pending work", stop)
+        if pause:
+            menu.addAction("Pause or resume commands", pause)
         menu.addSeparator()
         menu.addAction("Quit JARVIS", self._quit)
         menu.aboutToShow.connect(self._sync_actions)
@@ -62,7 +66,7 @@ class JarvisTray(QObject):
         QApplication.instance().quit()
 
 
-def install_system_tray(window, show_briefing):
+def install_system_tray(window, show_briefing, *, stop=None, pause=None):
     if QSystemTrayIcon.isSystemTrayAvailable() and not window.windowIcon().isNull():
-        return JarvisTray(window, show_briefing)
+        return JarvisTray(window, show_briefing, stop=stop, pause=pause)
     return None

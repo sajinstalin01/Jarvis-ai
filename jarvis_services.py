@@ -6,6 +6,7 @@ import os
 import calendar
 from contextlib import contextmanager
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -86,6 +87,9 @@ class JarvisStore:
                     local_date TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS memory_migrations (
+                    name TEXT PRIMARY KEY
+                );
             """)
 
     @staticmethod
@@ -139,17 +143,48 @@ class JarvisStore:
             raise ValueError("Memory text cannot be empty.")
         with self._connect() as db:
             cursor = db.execute("INSERT INTO memories(created_at,content) VALUES(?,?)",
-                                (self._now(), content[:4000]))
+                                (self._now(), content))
             return int(cursor.lastrowid)
 
-    def list_memories(self, query: str = "", limit: int = 100):
+    def list_memories(self, query: str = "", limit: int = 100, before_id: int | None = None):
         with self._connect() as db:
             rows = db.execute(
                 "SELECT id,created_at,content FROM memories WHERE (?='' OR content LIKE ?) "
-                "ORDER BY id DESC LIMIT ?",
-                (query.strip(), f"%{query.strip()}%", max(1, min(int(limit), 200))),
+                "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+                (query.strip(), f"%{query.strip()}%", before_id, before_id, max(1, min(int(limit), 200))),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def memory_count(self):
+        with self._connect() as db:
+            return db.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    def relevant_memories(self, query):
+        terms = tuple(dict.fromkeys(re.findall(r"\b\w{4,}\b", str(query).casefold())))[:8]
+        if not terms:
+            return self.list_memories(limit=8)
+        score = " + ".join("(instr(lower(content), ?) > 0)" for _ in terms)
+        with self._connect() as db:
+            rows = db.execute(f"SELECT id,created_at,content FROM memories ORDER BY ({score}) DESC, id DESC LIMIT 8",
+                              terms).fetchall()
+        return [dict(row) for row in rows]
+
+    def import_legacy_memories(self, entries):
+        """Bring earlier Memory panel entries into the active SQLite store once."""
+        if not entries:
+            return
+        with self._connect() as db:
+            if not db.execute("INSERT OR IGNORE INTO memory_migrations VALUES ('legacy-json')").rowcount:
+                return
+            existing = {row[0] for row in db.execute("SELECT content FROM memories")}
+            for item in reversed(entries):
+                if not isinstance(item, dict) or not item.get("value"):
+                    continue
+                content = f"{item.get('key', 'Note')}: {item['value']}"
+                if content not in existing:
+                    db.execute("INSERT INTO memories(created_at,content) VALUES(?,?)",
+                               (str(item.get("updated") or self._now()), content))
+                    existing.add(content)
 
     def forget_memory(self, memory_id: int):
         with self._connect() as db:

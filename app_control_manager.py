@@ -35,6 +35,8 @@ class AppControlManager:
     def __init__(self, ui):
         self.ui = ui
         self.permissions = PermissionStore()
+        self.voice_confirmation = None
+        self._typing_generation = 0
 
     def _confirm(self, title: str, detail: str) -> bool:
         window = getattr(self.ui, "_win", None)
@@ -44,6 +46,10 @@ class AppControlManager:
         # arrives from a remote/worker thread rather than touching Qt widgets.
         if QThread.currentThread() != window.thread():
             return False
+        if self.voice_confirmation is not None:
+            spoken = self.voice_confirmation(title, detail)
+            if spoken is not None:
+                return spoken
         answer = QMessageBox.question(
             window,
             str(title),
@@ -52,6 +58,13 @@ class AppControlManager:
             QMessageBox.StandardButton.No,
         )
         return answer == QMessageBox.StandardButton.Yes
+
+    def cancel_pending(self):
+        self._typing_generation += 1
+
+    def _type_if_current(self, text, generation):
+        if generation == self._typing_generation:
+            self._finish_typed_text(text)
 
     def _finish_typed_text(self, text: str) -> None:
         ok, message = type_text_into_foreground_window(text)
@@ -225,7 +238,8 @@ class AppControlManager:
             if window is None:
                 return "Typing cancelled because the desktop window is unavailable."
             window.showMinimized()
-            QTimer.singleShot(5000, lambda text_to_type=typed: self._finish_typed_text(text_to_type))
+            generation = self._typing_generation
+            QTimer.singleShot(5000, lambda: self._type_if_current(typed, generation))
             return "JARVIS minimized. You have 5 seconds to switch to the intended app and click the exact text field. Only plain text will be typed; no send/Enter action will occur."
 
         return None
