@@ -17,7 +17,6 @@
 - **Expanded third-party shortcuts:** Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, VS Code, Visual Studio, Android Studio, PyCharm, IntelliJ IDEA, Git Bash, GitHub Desktop, Cursor, Windsurf, Sublime Text, Postman, Docker Desktop, Jupyter Notebook, Anaconda Navigator, MySQL Workbench, DBeaver, FileZilla, VLC, OBS Studio, Discord, Telegram, WhatsApp Desktop, Spotify, Zoom, Microsoft Teams, Slack, Notion, Obsidian, Dropbox, OneDrive, Google Drive, Steam, Epic Games Launcher, 7-Zip, WinRAR, Notepad++, Photoshop, Premiere Pro, After Effects, GIMP, Blender, Audacity, HandBrake, DaVinci Resolve and Figma.
 - GUI app shortcut panel now includes Windows Security, Settings, Zoom and Notion in addition to the existing quick-launch buttons. Use commands like `launch computer management`, `launch network connections`, `launch zoom`, `launch teams`, `launch notion`, `launch cursor`, `launch docker desktop`, `launch blender`, `launch gimp`, `launch figma`, `launch postman` or `launch filezilla`. Apps must be installed. JARVIS checks allow-listed aliases, Start Menu shortcuts and registered Store app IDs; it only reports success when a launch target could be handed off. Custom executable paths can still be added to `APP_ALIASES`.
 - Optional microphone input with SpeechRecognition and PyAudio; optional spoken responses with pyttsx3.
-- **ElevenLabs API suite:** masked API-key setup and validation, account/usage status, voice/model discovery, high-quality text-to-speech, Scribe speech-to-text, sound effects, music generation, multi-voice dialogue, speech-to-speech voice conversion, and background-noise isolation. Generated files are stored in the local, git-ignored `generated_audio/` folder. Each generation task asks for confirmation before using API credits; file uploads require a separate privacy confirmation.
 - WhatsApp/Telegram interaction uses opt-in, permission-gated workflows: JARVIS can prepare a message draft/share link, but never chooses a recipient or presses Send. Call preparation only opens the app; you choose the contact and start the call yourself.
 - Safe GitHub fast-forward updater and GitHub Actions syntax checks.
 
@@ -54,6 +53,7 @@ Linux/macOS: `bash run_linux_mac.sh`.
 - `calculate 12 * (8 + 2)`
 - `tasks add <title> | due=YYYY-MM-DD HH:MM | priority=low|normal|high`, `tasks list`, `tasks due`, `tasks priority <id> <level>`, `tasks export`, `tasks done <id>`, `tasks delete <id>` (persistent local task tracker; exports JSON under ignored `jarvis_data/`; due checks are on demand, not a background notifier)
 - `activity log` shows the 30 most recent local feature actions.
+- `plugins list` shows available plugin actions. Try `plugin quick-status run tasks` or `plugin quick-status run system`. The report title is editable under **Plugin Settings**.
 - `project context on|off|status` controls whether excerpts from the active, locally indexed project may be included in AI prompts; sharing is off by default. Answers with retrieved excerpts receive file and line markers for citations.
 - `voice sensitivity low|normal|high` tunes the microphone energy threshold; `voice sensitivity` shows the current setting.
 - `workflow studio schedule <name> in <minutes> minutes`, `workflow studio schedules`, `workflow studio cancel <id>`, and `workflow studio history [name]` manage one-time read-only workflow schedules and run history. JARVIS must stay running; only local read-only steps can be scheduled.
@@ -80,37 +80,20 @@ JARVIS has a local permission manager for supported desktop actions. Run `permis
 
 **Important limitations:** Windows does not offer JARVIS a universal permission switch for every third-party app. JARVIS cannot grant itself Windows privacy permissions, read all files or private app contents, bypass app security, or silently send messages/place calls. Message and call actions remain user-controlled even when the corresponding JARVIS capability is enabled. These features have been source/CI tested, but actual WhatsApp/Telegram behavior depends on what is installed and registered on your Windows machine.
 
-## ElevenLabs API integration
-
-JARVIS supports major ElevenLabs audio endpoints through a lightweight Python REST client (no extra SDK dependency required). Create an API key from the [ElevenLabs dashboard](https://elevenlabs.io/app/settings/api-keys), then run `elevenlabs configure` and paste it into the masked dialog. The key is validated against the account endpoint and stored only in the local ignored `.env` and `config/api_keys.json` files; never put an API key in a chat command.
-
-Use `elevenlabs help` for the in-app guide. Available commands:
-
-- `elevenlabs status` — test account access and show account/plan details.
-- `elevenlabs usage` — read usage and subscription limits returned by the API.
-- `elevenlabs voices [search term]` — list/search registered voices and IDs.
-- `elevenlabs models` — list text-to-speech models returned for your API key.
-- `elevenlabs set-voice <voice_id>` and `elevenlabs set-model <model_id>` — save defaults locally.
-- `elevenlabs speak <text>` or `elevenlabs tts <text>` — generate speech and play the result.
-- `elevenlabs sfx <prompt>` — generate a short sound effect.
-- `elevenlabs music <prompt>` — generate a 30-second music track (access can depend on plan).
-- `elevenlabs dialogue <voice_id>: <text> || <voice_id>: <text>` — generate multi-voice dialogue.
-- `elevenlabs transcribe "<audio/video path>"` — transcribe a local audio/video file using Scribe v2.
-- `elevenlabs isolate "<audio path>"` — isolate speech/audio from background noise.
-- `elevenlabs voice-change <voice_id> :: "<audio path>"` — transform recorded speech into an available target voice.
-
-Requests run in background threads so the HUD remains responsive. Generated audio is saved under `generated_audio/` and automatically played for audio-generation commands. The folder is excluded from Git. Account, quota, voice availability, and generation endpoints depend on the API key's permissions and the ElevenLabs plan. Generating speech/music/effects can consume credits, so each generation asks for confirmation. Transcription, isolation, and voice conversion upload the selected local media after a separate confirmation.
-
-### Optional ElevenLabs for normal JARVIS voice
-
-Set `JARVIS_TTS_PROVIDER=elevenlabs` in your local `.env` to speak normal JARVIS responses with the selected ElevenLabs voice. This makes each spoken response an API request and may consume credits; the default remains local `pyttsx3`.
-
-Set `JARVIS_STT_PROVIDER=elevenlabs` to use ElevenLabs Scribe for microphone recognition instead of the default Google Speech Recognition path. This uploads captured microphone audio to ElevenLabs. Keep `JARVIS_STT_PROVIDER=google` unless you explicitly want this data flow.
-
-The default voice/model are `21m00Tcm4TlvDq8ikWAM` and `eleven_multilingual_v2`, respectively. Choose your own voice with the voice listing command. Voice and model IDs can vary by account, and unsupported requests will be reported by the API.
-
 ## Voice and AI setup
-Voice input requires SpeechRecognition, a microphone and compatible PyAudio; recognition uses Google's service and requires internet. Set `JARVIS_SPEAK_RESPONSES=true` for optional spoken replies. Groq is tried first, then Gemini. Keep API keys in local `.env`; never commit real keys.
+The Windows setup installs PyAudio for the microphone and Studio playback. On Linux or macOS, install PortAudio through your system package manager, then run `python -m pip install PyAudio` in the JARVIS environment.
+
+Open **Controls → Engine & Providers** to choose Google or local Whisper transcription, the first chat provider, and system or Studio speech. Groq with Gemini fallback is the default chat order. For **Studio voice**, add a Gemini key to your local `.env`, choose a voice such as Orus or Charon, and click **Preview voice**. The Studio option sends reply text to Gemini for synthesis. Playback uses the selected speakers and falls back to the system voice if Studio is unavailable. System speech uses your operating system’s default speakers.
+
+Open **Audio Devices** to select a microphone or Studio speaker, test input levels, and play the bundled wake chime. On Windows, the speaker volume control uses the available audio endpoint. The JARVIS icon and wake chime are in `assets/`.
+
+### “Hey Jarvis” wake word
+
+1. Install the microphone dependency in the environment you use to run JARVIS with `python -m pip install PyAudio`.
+2. Open **Controls** (the 🎛 button on the HUD) and select **Wake Word: Download**. After the one-time setup, select **Wake Word: Off** to turn detection on for this session.
+3. Say **“Hey Jarvis”**. When the voice log asks for your command, say **“What time is it?”** and approve the transcript.
+
+**Pause Wake Word** and **Resume Wake Word** control wake detection separately from push-to-talk. **Microphone Muted** pauses both. The wake model runs locally. After activation, your command audio goes to Google by default. Set `JARVIS_STT_PROVIDER=whisper` and install `faster-whisper` to transcribe commands locally after its model download. AI questions still use your configured AI provider.
 
 **AI provider recovery:** JARVIS now defaults to Groq's `openai/gpt-oss-120b`. If your local `.env` still sets the retired `llama-3.3-70b-versatile` model, JARVIS automatically retries with a supported replacement after a model-not-found response. Gemini requests keep a live client reference for the full request and close it only after the response is received. You can override `GROQ_MODEL` and `GEMINI_MODEL` in `.env`; restart JARVIS after changes.
 
@@ -129,8 +112,8 @@ The companion page sends the token in the HTTP `Authorization: Bearer <token>` h
 
 - JARVIS sends up to 16 recent user/assistant turns from local SQLite history to the AI provider, so follow-up questions can refer to earlier messages.
 - Up to 8 recent saved memories are included as user-provided notes. Save them explicitly with `remember <text>`; review with `memories`, search with `memories <term>`, and remove with `forget memory <id>`.
-- Use **VOICE CHAT: OFF** in the chat toolbar to enable continuous turn-based voice conversation. JARVIS listens through the microphone, transcribes speech using Google's cloud speech-recognition service, asks Groq/Gemini, speaks the answer with the installed system TTS, then listens for the next turn. Click **VOICE CHAT: ON** to stop.
-- This is turn-based voice interaction, not a full-duplex streaming audio call. It requires internet, microphone permission, SpeechRecognition, compatible PyAudio, and pyttsx3/system TTS. Voice recognition sends audio to Google's recognition service; don't enable it for private conversations you don't want processed by that service.
+- Use **Voice Chat: Off** in **Controls** to start turn-by-turn listening. Approve the transcript and JARVIS will run the command, speak the reply, and listen again. Select **Voice Chat: On** to stop.
+- Voice Chat waits while a transcript is under review, an AI reply is pending, or audio playback is active. Google transcription needs internet. Local Whisper needs its optional package and a one-time model download.
 - Set `JARVIS_STT_PROVIDER=whisper` to use optional faster-whisper for local transcription; install `faster-whisper` separately and set `JARVIS_WHISPER_MODEL` if you want a different model (default `base`). The first model load may need an internet download; subsequent transcription runs locally. Set `JARVIS_STT_PROVIDER=google` to use the default cloud recognizer. `voice sensitivity low|normal|high` adjusts microphone input sensitivity.
 - Voice commands show a transcript review dialog before JARVIS runs them; declining discards the recognized command.
 - Conversation history and memories remain in local `jarvis_data/jarvis.sqlite3` and are not uploaded to GitHub. Do not store passwords or API keys in memory.
@@ -140,8 +123,8 @@ The companion page sends the token in the HTTP `Authorization: Bearer <token>` h
 JARVIS accepts ordinary typed questions and requests in the chat input; unrecognized safe commands are sent to the configured AI providers. Local action commands remain allow-listed and sensitive operations keep their existing confirmation/permission checks. Do not paste API keys into the chat input.
 
 - **Automatic memory evolution:** high-confidence explicit statements such as "I prefer dark mode", "My name is ...", "I'm building ...", and "I use ..." can update a local SQLite memory. The learner intentionally skips questions, general conversation, secrets/credentials, and sensitive personal topics. Learning can be controlled with `memory auto status`, `memory auto off`, and `memory auto on`. Review/remove entries with `memories` and `forget memory <id>`. Data remains local.
-- **Live API health:** `api status` or `api check` makes an authenticated test request for each configured Groq, Gemini, and ElevenLabs key. Reports distinguish valid, invalid, permission/connection failure, rate limiting, and missing credentials. Values are always masked; key contents are never printed.
-- **Multiple API keys per provider:** no application-level key-count limit is imposed. Add `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, etc. and corresponding `GEMINI_API_KEY_2` / `ELEVENLABS_API_KEY_2` variables in your local ignored `.env`, or use `"api_keys": {"groq": ["key1", "key2"], "gemini": ["key1", "key2"], "elevenlabs": ["key1", "key2"]}` in ignored local `config/api_keys.json`. Single-key legacy fields continue to work. JARVIS tries the configured Groq key pool before Gemini fallback and uses the first authenticated ElevenLabs key for audio tasks.
+- **Live API health:** `api status` or `api check` makes an authenticated test request for each configured Groq and Gemini key. Reports distinguish valid, invalid, permission/connection failure, rate limiting, and missing credentials. Values are always masked; key contents are never printed.
+- **Multiple API keys per provider:** no application-level key-count limit is imposed. Add `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, etc. and corresponding `GEMINI_API_KEY_2` variables in your local ignored `.env`, or use `"api_keys": {"groq": ["key1", "key2"], "gemini": ["key1", "key2"]}` in ignored local `config/api_keys.json`. Single-key legacy fields continue to work. JARVIS tries the preferred chat provider’s key pool before falling back to the other provider.
 - **API commands:** `api keys` lists per-provider key counts without showing secrets; `api status` checks every configured key live.
 
 Health status requires internet access and makes a real request to each service. A valid key does not guarantee unlimited provider quotas, free usage, model access, or permission for every endpoint. Providers are only supported where JARVIS has an adapter; this is not a generic adapter for arbitrary API vendors.
@@ -184,7 +167,7 @@ Keep the JSON valid and use doubled backslashes in Windows paths. If Git is not 
 
 - **Navigation windows:** PC Monitor, Memory & History, Reminders, Workflows and Developer Mode are available from the sidebar.
 - **AI health monitor:** checks configured Groq and Gemini credentials at startup in background threads. Key values are never printed. A network failure is reported separately from a clearly recognized invalid-key response.
-- **Optional wake-word listening:** use the `WAKE: OFF` button and enable it to listen for “Hey JARVIS”. It requires SpeechRecognition, microphone access and compatible PyAudio. The current recognizer sends captured speech to Google's speech-recognition service; disable wake mode when not needed.
+- **Optional wake-word listening:** enable **Wake Word** under **Controls** to listen for “Hey Jarvis” locally. See the [voice setup steps](#hey-jarvis-wake-word).
 - **Live PC metrics:** CPU, RAM, disk usage and cumulative network transfer via `psutil`. Battery and temperature sensors appear only when the OS/hardware exposes them.
 - **Persistent local memory and history:** messages, saved memories, reminders and workflows use SQLite in `jarvis_data/jarvis.sqlite3`. This directory is ignored by Git and data stays on this computer unless you manually share it. Use the Memory & History window to search, save memories and clear chat history; saved memories are kept when history is cleared.
 - **Project citations:** after `project index <name>`, explicitly enable `project context on` to include matching excerpts from the selected project in AI requests. Responses can cite the local source path and line. This sharing is disabled by default and can be turned off with `project context off`.
@@ -214,7 +197,7 @@ dev git status
 dev test
 ```
 
-**Privacy and limitations:** Local conversation history and saved memories are stored unencrypted in the local SQLite database. Do not save passwords, API keys or other secrets as memories. The wake-word feature uses cloud speech recognition rather than an offline wake-word engine. Metrics such as temperature are not available on every computer.
+**Privacy and limitations:** Local conversation history and saved memories are stored unencrypted in the local SQLite database. Do not save passwords, API keys or other secrets as memories. Wake detection runs locally. Command transcription uses Google by default and supports local Whisper. Metrics such as temperature are not available on every computer.
 
 
 ## New PyQt6 holographic HUD
@@ -230,7 +213,7 @@ The active `jarvis.py` entry point now launches the supplied `ui.py` interface r
 ### Integration notes
 - The uploaded HUD is `ui.py`; `jarvis.py` connects its chat callbacks to the existing Groq/Gemini client, SQLite conversation history and memory, app-launch helpers, reminders, system metrics and allow-listed PC actions.
 - The HUD uses compatibility modules under `memory/`, `core/` and `providers/` for optional settings panels. The provider pipeline editor remains a compatibility shell; actual AI chat uses the existing Groq-first, Gemini-fallback implementation in `jarvis_ai.py`.
-- Push-to-talk uses the optional SpeechRecognition/PyAudio microphone stack. Wake-word activation is not bundled and reports as unavailable rather than pretending to listen.
+- Push-to-talk and optional wake-word activation share the SpeechRecognition/PyAudio microphone stack.
 - The remote API binds to loopback by default and supports status, lock and allow-listed app launch. Do not expose it to the public internet.
 - PyQt6 Multimedia may be unavailable on stripped-down installations; the HUD handles that as an optional video feature.
 

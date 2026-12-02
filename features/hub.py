@@ -2,6 +2,7 @@
 import csv, hashlib, json, os, platform, re, shutil, socket, sqlite3, subprocess, sys, time, urllib.request, zipfile
 from features.file_manager import FileManager
 from collections import Counter
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -24,8 +25,11 @@ class FeatureHub:
             columns={row[1] for row in c.execute("PRAGMA table_info(tasks)")}
             if "priority" not in columns: c.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
         self.file_manager = FileManager(audit=self.audit)
+    @contextmanager
     def db(self):
-        c=sqlite3.connect(self.dbpath,timeout=10); c.row_factory=sqlite3.Row; return c
+        with closing(sqlite3.connect(self.dbpath, timeout=10)) as connection, connection:
+            connection.row_factory = sqlite3.Row
+            yield connection
     def audit(self,a,r="ok"):
         with self.db() as c: c.execute("INSERT INTO audit(at,action,result) VALUES(?,?,?)",(datetime.now().isoformat(),a,r))
     def dispatch(self,cmd):
@@ -85,6 +89,12 @@ class FeatureHub:
             if p.startswith("workflow studio run "): return self.workflow_run(s[20:].strip())
             if p in {"plugins","plugins list","plugin sdk"}: return self.plugin_list()
             if p=="plugins validate": return self.plugin_validate()
+            if p.startswith("plugin "):
+                from features.plugins import run
+                parts = p.split()
+                if len(parts) != 4 or parts[2] != "run":
+                    return "Use plugin <id> run <action>. Use plugins list to see available actions."
+                return run(self.plugins, parts[1], parts[3], self.dispatch)
             if p.startswith("agent plan "): return self.agent_plan(s[11:].strip())
             if p.startswith("agent mission "): return self.agent_mission(s[14:].strip())
             if p.startswith("agent approve:"): return self.agent_approve(s.split(":",1)[1].strip())
@@ -470,38 +480,30 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
                 self.bridge._voice_relay.log_requested.emit("WORKFLOW: scheduled '"+r["name"]+"' completed")
         return len(rows)
     def plugin_list(self):
-        self.plugins.mkdir(exist_ok=True); out=[]
-        for p in sorted(self.plugins.glob("*/manifest.json")):
-            try:
-                d=json.loads(_read(p,100000)); out.append(f"{d.get('name',p.parent.name)} v{d.get('version','?')} · metadata only")
-            except Exception: out.append("INVALID · "+p.parent.name)
-        return "\n".join(out) or "No plugins installed. See plugins/README.md. Plugin code is never auto-executed."
+        rows = self.plugin_ui_list()
+        if not rows:
+            return "No plugins installed. See plugins/README.md."
+        return "\n".join(
+            f"{row['id']} · {row['description']} · "
+            + (f"actions: {', '.join(row['actions']) or 'none'}" if row["valid"] else row["error"])
+            for row in rows
+        )
+
     def plugin_ui_list(self):
-        """Expose manifest metadata only; never imports the plugin's Python."""
-        from memory.config_manager import get_plugin_enabled
-        rows=[]
-        self.plugins.mkdir(exist_ok=True)
-        for path in sorted(self.plugins.glob("*/manifest.json")):
-            try:
-                data=json.loads(_read(path,100000))
-                name=str(data.get("name",path.parent.name)).strip()
-                if not name or len(name)>80: raise ValueError("invalid plugin name")
-                version=str(data.get("version","unknown"))[:40]
-                permissions=data.get("permissions",[])
-                if not isinstance(permissions,list): permissions=[]
-                details=f"{str(data.get('description',''))[:240]} · v{version} · permissions: {', '.join(str(x)[:40] for x in permissions[:12]) or 'none declared'}"
-                rows.append({"name":name,"description":details,"file":str(path.relative_to(self.root)),"valid":True,"error":"","enabled":get_plugin_enabled(name)})
-            except Exception as exc:
-                rows.append({"name":path.parent.name,"description":"Manifest could not be read","file":str(path.relative_to(self.root)),"valid":False,"error":str(exc)[:200],"enabled":False})
-        return rows
+        from features.plugins import rows
+        return rows(self.plugins)
+
+    def plugin_settings(self):
+        from features.plugins import settings
+        return settings(self.plugins)
+
     def plugin_validate(self):
-        self.plugins.mkdir(exist_ok=True); out=[]
-        for p in sorted(self.plugins.glob("*/manifest.json")):
-            try:
-                d=json.loads(_read(p,100000)); missing={"name","version","description"}-set(d)
-                out.append(("FAIL" if missing else "PASS")+" · "+p.parent.name+(": missing "+", ".join(sorted(missing)) if missing else " manifest valid"))
-            except Exception as e: out.append(f"FAIL · {p.parent.name}: {e}")
-        return "\n".join(out) or "No plugin manifests found."
+        return "\n".join(
+            ("PASS" if row["valid"] else "FAIL") + f" · {row['id']}"
+            + (f" · {row['error']}" if row["error"] else "")
+            for row in self.plugin_ui_list()
+        ) or "No plugin manifests found."
+
     def agent_plan(self,task):
         return f"Plan for {task[:300]}:\n1. Clarify scope. 2. Inspect relevant context. 3. Propose reversible steps. 4. Ask before changes. 5. Verify with tests.\nNo actions executed. Use agent approve only for read-only commands."
     def agent_mission(self,task):

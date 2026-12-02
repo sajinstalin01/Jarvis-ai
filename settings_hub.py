@@ -6,10 +6,98 @@ background workers.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
+
+
+class EngineSettingsDialog(QDialog):
+    """Configure the three stages used by the active desktop assistant."""
+
+    saved = pyqtSignal()
+
+    def __init__(self, parent, preview=None):
+        super().__init__(parent)
+        from memory.config_manager import get_provider_config
+        from providers.registry import VOICES, discover, selected
+
+        self.setWindowTitle("Engine & Voice")
+        self.setMinimumWidth(470)
+        self._preview = preview
+        self._get_settings = get_provider_config
+        self._selectors = {}
+        form = QFormLayout(self)
+        fields = (
+            ("stt", "Microphone", "Configured default"),
+            ("llm", "AI replies", "Default order"),
+            ("tts", "Speech playback", "Configured default"),
+        )
+        for kind, label, default in fields:
+            selector = QComboBox(self)
+            selector.addItem(default, "")
+            for provider in discover(kind):
+                selector.addItem(provider["label"], provider["id"])
+            provider_id, _ = selected(kind)
+            selector.setCurrentIndex(max(0, selector.findData(provider_id)))
+            self._selectors[kind] = selector
+            form.addRow(label, selector)
+
+        self._model = QLineEdit(self)
+        self._model.setPlaceholderText("Use provider default")
+        self._selectors["llm"].currentIndexChanged.connect(self._load_model)
+        form.addRow("Chat model", self._model)
+        self._load_model()
+
+        self._voice = QComboBox(self)
+        self._voice.addItems(VOICES)
+        self._voice.setCurrentText(get_provider_config("studio-tts").get("voice_id", VOICES[0]))
+        form.addRow("Studio voice", self._voice)
+        self._speech_hint = QLabel(self)
+        self._speech_hint.setWordWrap(True)
+        form.addRow(self._speech_hint)
+        self._selectors["tts"].currentIndexChanged.connect(self._update_speech_hint)
+        self._update_speech_hint()
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self
+        )
+        play = buttons.addButton("Preview voice", QDialogButtonBox.ButtonRole.ActionRole)
+        play.setEnabled(preview is not None)
+        play.clicked.connect(self._play_preview)
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _load_model(self):
+        selection = self._selectors["llm"].currentData()
+        self._model.setEnabled(bool(selection))
+        self._model.setText(self._get_settings(selection).get("model", ""))
+
+    def _update_speech_hint(self):
+        studio = self._selectors["tts"].currentData() == "studio-tts"
+        self._voice.setEnabled(studio)
+        message = ("Studio voice sends reply text to Gemini and uses your configured Gemini API key."
+                   if studio else "The system voice uses your operating system’s default speakers.")
+        self._speech_hint.setText(message)
+
+    def _studio_config(self):
+        return {**self._get_settings("studio-tts"), "voice_id": self._voice.currentText()}
+
+    def _play_preview(self):
+        self._preview(self._selectors["tts"].currentData(), self._studio_config())
+
+    def _save(self):
+        from memory.config_manager import save_provider_selection
+
+        pipeline = {kind: widget.currentData() for kind, widget in self._selectors.items()}
+        changes = {"studio-tts": self._studio_config()}
+        if pipeline["llm"]:
+            changes[pipeline["llm"]] = {"model": self._model.text().strip()}
+        save_provider_selection(pipeline, changes)
+        self.saved.emit()
+        self.accept()
 
 
 class SettingsHubOverlay(QWidget):

@@ -23,21 +23,13 @@ The audit preserves the existing entry point and feature code. It makes targeted
 5. **Wake-word setup facade mismatch** — `core.wake_word` lazily delegates to the existing optional implementation and accepts the `logger=` callback used by the HUD, while retaining the older positional progress callback API.
    [`core/wake_word.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/wake_word.py) · [`core/mark_lvi_wake_word.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/mark_lvi_wake_word.py) · [regression tests](https://github.com/sajinstalin01/Jarvis-ai/blob/main/tests/test_wake_word_facade.py)
 
-## Known integration gaps left unchanged
+## Desktop integration update
 
-These are not described as fixed. They affect parts of the wider repository whose implementation is currently a stub or is not connected to the active `jarvis.py` entry point. Keeping them explicit is safer than replacing them with speculative implementations during a bug-fix pass.
-
-- **Wake-word activation:** the setup/download facade is now connected, but the active `JarvisBridge` still supplies a hard-coded not-enabled state and `_wake_toggle` reports that continuous wake listening is not wired. The HUD can install the optional model, but this audit does not claim hands-free detection is functional. A safe completion needs a microphone-stream lifecycle, detector start/stop, and coordination with push-to-talk/listen-once.
-  [`jarvis.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/jarvis.py) · [`ui.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/ui.py)
-
-- **Engine/provider panel:** `providers/registry.py` currently returns an empty provider list and exposes only minimal placeholder functions, while `ui.py` and `core/gemini.py` expect richer registry methods and provider adapter modules. The main entry point currently generates answers through `jarvis_ai.py`; changing this architecture was intentionally kept out of this safe integration patch. The argument mismatch above is fixed, but the broader provider pipeline is not yet implemented end to end.
-  [`providers/registry.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/providers/registry.py) · [`core/gemini.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/gemini.py) · [`jarvis_ai.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/jarvis_ai.py) · [`ui.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/ui.py)
-
-- **Plugins/actions:** the active bridge and local config compatibility helpers return empty plugin/settings lists. There is a loader scaffold under `core/`, but no top-level `actions/` or `plugins/` implementation directory in the tracked inventory. Plugin UI entries should therefore not be treated as fully operational.
-  [`jarvis.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/jarvis.py) · [`memory/config_manager.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/memory/config_manager.py) · [`core/plugin_loader.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/plugin_loader.py) · [`core/action_loader.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/action_loader.py)
-
-- **Per-device volume fallback:** `core/mark_lvi_audio_devices.py` imports `actions.computer_settings` for fallback system volume operations, but that module is not present in the tracked file inventory. This does not affect the independent active volume control unless that optional device helper path is used.
-  [`core/mark_lvi_audio_devices.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/core/mark_lvi_audio_devices.py) · [`jarvis_control.py`](https://github.com/sajinstalin01/Jarvis-ai/blob/main/jarvis_control.py)
+- Wake-word detection and turn-by-turn Voice Chat now share the active microphone worker and command review.
+- Engine settings select the transcription engine, chat provider order and playback voice. The optional Gemini Studio path falls back to the system voice.
+- Plugins expose settings and supported read-only commands through JSON manifests. Quick Status is bundled as an example.
+- Audio Devices opens the selected microphone or speaker and can adjust supported Windows speaker volume.
+- Feature databases close their SQLite connections after each transaction, including on Windows.
 
 ## Regression validation
 

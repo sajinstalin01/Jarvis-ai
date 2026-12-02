@@ -8,8 +8,14 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import threading
 from typing import Callable
+
+from core.audio_devices import WAKE_CHIME, play_wave, resolve_input
+from core.studio_speech import render_studio
+from memory.config_manager import get_input_device, get_output_device
+from providers.registry import selected as selected_provider
 
 try:
     import speech_recognition as sr
@@ -50,20 +56,51 @@ def resolve_microphone(device_setting: str | None, names: list[str]) -> int | No
     raise ValueError(f"Microphone '{value}' was not found. Available: " + (", ".join(names) or "none"))
 
 
+class _CaptureCancelled(Exception):
+    pass
+
+
+class _InterruptibleStream:
+    def __init__(self, stream, cancelled: threading.Event):
+        self._stream = stream
+        self._cancelled = cancelled
+
+    def read(self, size: int) -> bytes:
+        if self._cancelled.is_set():
+            raise _CaptureCancelled
+        return self._stream.read(size)
+
+
 class VoiceController:
-    """Push-to-talk input and single-owner TTS output.
+    """One microphone worker for wake detection and push-to-talk, plus local TTS.
 
     JARVIS_MIC_DEVICE accepts a device index or unique name fragment.
     JARVIS_TTS_VOICE optionally selects an installed OS voice by name/id fragment.
     """
 
     _STOP = object()
-    _INTERRUPT = object()
 
-    def __init__(self, on_result: Callable[[str], None], on_status: Callable[[str], None] = lambda _s: None):
+    def __init__(self, on_result: Callable[[str], None],
+                 on_status: Callable[[str], None] = lambda _s: None,
+                 *, review_required: bool = False, on_level: Callable[[float], None] | None = None):
         self.on_result = on_result
         self.on_status = on_status
-        self._listen_lock = threading.Lock()
+        self._review_required = review_required
+        self._on_level = on_level
+        self._state = threading.Condition()
+        self._mic_thread: threading.Thread | None = None
+        self._pending_command: str | None = None
+        self._capturing_command: str | None = None
+        self._review_pending = False
+        self._cancel_capture = threading.Event()
+        self._wake_enabled = False
+        self._wake_paused = False
+        self._voice_chat = False
+        self._muted = False
+        self._speaking = False
+        self._speech_generation = 0
+        self._studio_fetching = False
+        self._device_revision = 0
         self._tts_queue: queue.Queue = queue.Queue()
         self._closed = threading.Event()
         self._tts_ready = threading.Event()
@@ -77,77 +114,283 @@ class VoiceController:
             pass
 
     def listen_once(self) -> None:
-        if sr is None:
-            self._status("Voice input requires SpeechRecognition and PyAudio. Install PyAudio for your Python version.")
-            return
-        if self._closed.is_set():
-            self._status("Voice controller is closed.")
-            return
-        if not self._listen_lock.acquire(blocking=False):
-            self._status("Microphone is already listening.")
-            return
+        with self._state:
+            if self._closed.is_set() or self._muted:
+                return
+            if self._capturing_command or self._pending_command or self._review_pending:
+                self._status("Finish the current voice command first.")
+                return
+            self._pending_command = "manual"
+            if self._speaking:
+                self.stop()
+            self._start_microphone_worker()
+            self._state.notify_all()
 
-        def work():
-            try:
-                recognizer = sr.Recognizer()
+    def set_wake_word(self, enabled: bool) -> None:
+        with self._state:
+            if self._closed.is_set():
+                return
+            self._wake_enabled = enabled
+            self._wake_paused = False
+            if enabled:
+                self._start_microphone_worker()
+            else:
+                self._cancel_wake_command()
+            self._state.notify_all()
+
+    def toggle_wake_pause(self) -> None:
+        with self._state:
+            if self._wake_enabled:
+                self._wake_paused = not self._wake_paused
+                if self._wake_paused:
+                    self._cancel_wake_command()
+                self._state.notify_all()
+
+    def wake_state(self) -> dict[str, bool]:
+        with self._state:
+            return {"enabled": self._wake_enabled, "awake": not self._wake_paused}
+
+    def set_voice_chat(self, enabled: bool) -> None:
+        with self._state:
+            if self._closed.is_set():
+                return
+            self._voice_chat = enabled
+            if enabled:
+                self._start_microphone_worker()
+            elif self._capturing_command == "chat":
+                self._cancel_capture.set()
+            self._state.notify_all()
+
+    def voice_chat_enabled(self) -> bool:
+        with self._state:
+            return self._voice_chat
+
+    def set_muted(self, muted: bool) -> None:
+        with self._state:
+            self._muted = muted
+            if muted:
+                self._pending_command = None
+                self._cancel_capture.set()
+                self.stop()
+            self._state.notify_all()
+
+    def finish_review(self) -> None:
+        with self._state:
+            self._review_pending = False
+            self._state.notify_all()
+
+    def refresh_devices(self) -> None:
+        with self._state:
+            self._device_revision += 1
+            self._state.notify_all()
+
+    def _start_microphone_worker(self) -> None:
+        if self._mic_thread is None:
+            self._mic_thread = threading.Thread(target=self._mic_loop, daemon=True, name="JarvisVoiceInput")
+            self._mic_thread.start()
+
+    def _cancel_wake_command(self) -> None:
+        if self._pending_command == "wake":
+            self._pending_command = None
+        if self._capturing_command == "wake":
+            self._cancel_capture.set()
+
+    def _can_wake(self) -> bool:
+        return self._wake_enabled and not self._wake_paused and not self._voice_chat and self._pending_command is None
+
+    def _can_listen(self) -> bool:
+        return not (self._closed.is_set() or self._muted or self._speaking or self._review_pending)
+
+    def _mic_loop(self) -> None:
+        wake_model = None
+        while True:
+            with self._state:
+                self._state.wait_for(lambda: self._closed.is_set() or (
+                    self._can_listen() and (self._pending_command is not None or self._voice_chat or self._can_wake())
+                ))
+                if self._closed.is_set():
+                    return
+                command = self._pending_command or ("chat" if self._voice_chat else None)
+                self._pending_command = None
+                self._capturing_command = command
+                self._cancel_capture.clear()
+            if command:
                 try:
-                    from memory.config_manager import get_mic_sensitivity
-                    sensitivity = get_mic_sensitivity()
-                except Exception:
-                    sensitivity = "normal"
-                recognizer.energy_threshold = {"low": 350, "normal": 220, "high": 120}.get(sensitivity, 220)
-                recognizer.dynamic_energy_threshold = True
-                recognizer.pause_threshold = 0.7
-                recognizer.non_speaking_duration = 0.4
+                    self._capture_command(mode=command)
+                finally:
+                    with self._state:
+                        self._capturing_command = None
+                continue
+            try:
+                if wake_model is None:
+                    from core.mark_lvi_wake_word import load_model
+                    wake_model = load_model()
+                if self._detect_wake_word(wake_model):
+                    with self._state:
+                        if self._can_listen() and self._can_wake():
+                            self._pending_command = "wake"
+            except Exception as exc:
+                wake_model = None
+                self.set_wake_word(False)
+                self._status(f"Wake word disabled: {type(exc).__name__}: {exc}")
 
-                names = list_microphones()
-                setting = os.getenv("JARVIS_MIC_DEVICE", "")
-                device_index = resolve_microphone(setting, names)
-                self._status("Listening on " + (names[device_index] if device_index is not None else "the system default microphone") + "…")
-                sample_rate = os.getenv("JARVIS_MIC_SAMPLE_RATE", "").strip()
-                kwargs = {"device_index": device_index, "chunk_size": 1024}
-                if sample_rate.isdigit():
-                    kwargs["sample_rate"] = int(sample_rate)
-                with sr.Microphone(**kwargs) as source:
-                    recognizer.adjust_for_ambient_noise(source, duration=0.6)
+    def _microphone(self, chunk_size: int):
+        if sr is None:
+            raise RuntimeError("Install SpeechRecognition and PyAudio to use the microphone.")
+        setting = os.getenv("JARVIS_MIC_DEVICE", "")
+        saved = get_input_device()
+        device_index = (resolve_microphone(setting, list_microphones()) if setting
+                        else resolve_input(saved) if saved else None)
+        sample_rate = os.getenv("JARVIS_MIC_SAMPLE_RATE", "").strip()
+        return sr.Microphone(device_index=device_index, chunk_size=chunk_size,
+                             sample_rate=int(sample_rate) if sample_rate.isdigit() else None)
+
+    def _detect_wake_word(self, model) -> bool:
+        from audioop import ratecv
+        import numpy as np
+        from core.mark_lvi_wake_word import DEFAULT_THRESHOLD, SAMPLE_RATE, WAKE_MODEL
+
+        with self._state:
+            if not (self._can_listen() and self._can_wake()):
+                return False
+            revision = self._device_revision
+        model.reset()
+        microphone = self._microphone(1280)
+        microphone.CHUNK = max(1, microphone.SAMPLE_RATE * 80 // 1000)
+        with microphone as source:
+            resampler_state = None
+            while True:
+                with self._state:
+                    if revision != self._device_revision or not (self._can_listen() and self._can_wake()):
+                        return False
+                data = source.stream.read(source.CHUNK)
+                if source.SAMPLE_RATE != SAMPLE_RATE:
+                    data, resampler_state = ratecv(data, 2, 1, source.SAMPLE_RATE, SAMPLE_RATE,
+                                                   resampler_state)
+                scores = model.predict(np.frombuffer(data, dtype=np.int16))
+                if scores.get(WAKE_MODEL, 0.0) >= DEFAULT_THRESHOLD:
+                    return True
+
+    def _capture_command(self, *, mode: str) -> None:
+        try:
+            if self._cancel_capture.is_set():
+                return
+            if mode == "wake":
+                try:
+                    play_wave(WAKE_CHIME, get_output_device(), self._cancel_capture.is_set)
+                except (OSError, ImportError):
+                    pass  # A missing output device should not prevent voice input.
+            microphone = self._microphone(1024)
+            recognizer = sr.Recognizer()
+            try:
+                from memory.config_manager import get_mic_sensitivity
+                sensitivity = get_mic_sensitivity()
+            except Exception:
+                sensitivity = "normal"
+            recognizer.energy_threshold = {"low": 350, "normal": 220, "high": 120}.get(sensitivity, 220)
+            recognizer.dynamic_energy_threshold = True
+            recognizer.pause_threshold = 0.7
+            recognizer.non_speaking_duration = 0.4
+            recognizer.operation_timeout = 15
+            if self._cancel_capture.is_set():
+                return
+            with microphone as source:
+                original_stream = source.stream
+                source.stream = _InterruptibleStream(original_stream, self._cancel_capture)
+                try:
+                    if mode == "manual":
+                        self._status("Listening on the microphone…")
+                        recognizer.adjust_for_ambient_noise(source, duration=0.6)
+                    elif mode == "wake":
+                        self._status("Hey Jarvis detected. Say your command now.")
+                    else:
+                        self._status("Voice Chat is listening…")
                     audio = recognizer.listen(source, timeout=8, phrase_time_limit=15)
+                finally:
+                    source.stream = original_stream
 
-                provider = os.getenv("JARVIS_STT_PROVIDER", "google").strip().lower()
-                if provider in {"whisper", "offline"}:
-                    self._status("Transcribing locally with Whisper…")
-                    try:
-                        import numpy as np
-                        from core.stt import WhisperSTT
-                        raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
-                        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                        if not hasattr(self, "_whisper_stt"):
-                            self._whisper_stt = WhisperSTT(model_name=os.getenv("JARVIS_WHISPER_MODEL", "base"))
-                        text = self._whisper_stt.transcribe(samples)
-                    except ImportError as exc:
-                        raise RuntimeError("Offline voice needs faster-whisper. Set JARVIS_STT_PROVIDER=whisper after installing it.") from exc
-                else:
-                    self._status("Recognizing speech…")
-                    text = recognizer.recognize_google(audio)
+            if self._cancel_capture.is_set():
+                return
+            provider, settings = selected_provider("stt")
+            provider = provider or os.getenv("JARVIS_STT_PROVIDER", "google").strip().lower()
+            if provider in {"whisper", "offline"}:
+                self._status("Transcribing locally with Whisper…")
+                try:
+                    import numpy as np
+                    from core.stt import WhisperSTT
+                    raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
+                    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                    model = settings.get("model") or os.getenv("JARVIS_WHISPER_MODEL", "base")
+                    if getattr(self, "_whisper_model", None) != model:
+                        self._whisper_stt = WhisperSTT(model_name=model)
+                        self._whisper_model = model
+                    text = self._whisper_stt.transcribe(samples)
+                except ImportError as exc:
+                    raise RuntimeError("Offline voice needs faster-whisper. Install it and set JARVIS_STT_PROVIDER=whisper.") from exc
+            else:
+                self._status("Recognizing speech…")
+                text = recognizer.recognize_google(audio)
+            with self._state:
+                if self._cancel_capture.is_set():
+                    return
                 if text and text.strip():
+                    self._review_pending = self._review_required
                     self.on_result(text.strip())
                     self._status("Voice command recognized.")
                 else:
                     self._status("No speech was recognized.")
-            except Exception as exc:
-                self._status(f"Microphone/voice error: {type(exc).__name__}: {exc}")
-            finally:
-                self._listen_lock.release()
+        except _CaptureCancelled:
+            return
+        except Exception as exc:
+            self.finish_review()
+            if not self._cancel_capture.is_set():
+                if mode == "chat":
+                    # An idle turn keeps the session open. Device and provider errors stop the loop.
+                    if isinstance(exc, getattr(sr, "WaitTimeoutError", ())):
+                        return
+                    if isinstance(exc, getattr(sr, "UnknownValueError", ())):
+                        self._status("No speech was recognized. Listening again.")
+                        return
+                    self.set_voice_chat(False)
+                    self._status(f"Voice Chat stopped: {type(exc).__name__}: {exc}")
+                else:
+                    self._status(f"Microphone/voice error: {type(exc).__name__}: {exc}")
 
-        threading.Thread(target=work, daemon=True, name="JarvisVoiceInput").start()
-
-    def speak(self, text: str) -> None:
+    def speak(self, text: str, *, selection=None) -> None:
         """Queue speech; never touch the TTS engine from the caller's thread."""
         message = str(text or "").strip()
-        if message and not self._closed.is_set():
+        with self._state:
+            if message and not (self._closed.is_set() or self._muted):
+                self._speaking = True
+                self._tts_queue.put_nowait((message[:3000], self._speech_generation, selection))
+
+    def preview(self, provider, config) -> None:
+        if self._muted:
+            self._status("Unmute JARVIS to hear the voice preview.")
+            return
+        self.speak("JARVIS voice check. All systems are ready.", selection=(provider, config))
+
+    def _speech_cancelled(self, generation):
+        return self._closed.is_set() or generation != self._speech_generation
+
+    def _play_studio(self, text, config, generation) -> bool:
+        with self._state:
+            if self._speech_cancelled(generation):
+                return True
+            self._studio_fetching = True
+        try:
             try:
-                self._tts_queue.put_nowait(message[:3000])
-            except Exception as exc:
-                self._status(f"Speech queue error: {exc}")
+                audio = render_studio(text, config)
+            finally:
+                with self._state:
+                    self._studio_fetching = False
+            play_wave(audio, get_output_device(), lambda: self._speech_cancelled(generation), self._on_level)
+        except Exception as exc:
+            if self._speech_cancelled(generation):
+                return True
+            self._status(f"Studio voice unavailable ({type(exc).__name__}). Using the system voice.")
+            return False
+        return True
 
     def _tts_loop(self) -> None:
         engine = None
@@ -156,7 +399,11 @@ class VoiceController:
             if pyttsx3 is not None:
                 # The SAPI/COM engine and its event loop are owned by this thread.
                 engine = pyttsx3.init()
-                engine.setProperty("rate", max(125, min(210, int(os.getenv("JARVIS_TTS_RATE", "172")))))
+                try:
+                    rate = int(os.getenv("JARVIS_TTS_RATE", "172"))
+                except ValueError:
+                    rate = 172
+                engine.setProperty("rate", max(125, min(210, rate)))
                 engine.setProperty("volume", 1.0)
                 voices = engine.getProperty("voices") or []
                 requested = os.getenv("JARVIS_TTS_VOICE", "").strip().casefold()
@@ -175,7 +422,7 @@ class VoiceController:
                         score = 0
                         if "en-gb" in text or "english (united kingdom)" in text or "english uk" in text: score += 8
                         elif "english" in text or "en-us" in text: score += 4
-                        if any(word in text for word in ("male", "george", "daniel", "ryan", "david", "james", "guy")): score += 3
+                        if re.search(r"\b(male|george|daniel|ryan|david|james|guy)\b", text): score += 3
                         return score
                     selected = max(voices, key=voice_score) if voices else None
                 if selected is not None:
@@ -184,37 +431,61 @@ class VoiceController:
                 loop_started = True
                 self._status("JARVIS voice output ready.")
             else:
-                self._status("Voice output unavailable: install pyttsx3.")
+                self._status("System speech unavailable: install pyttsx3.")
         except Exception as exc:
             self._status(f"Voice output initialization failed: {exc}")
             engine = None
         finally:
             self._tts_ready.set()
 
-        running = True
-        while running and not self._closed.is_set():
+        local_generation = None
+        busy = False
+        while not self._closed.is_set():
             try:
-                item = self._tts_queue.get(timeout=0.01)
-                if item is self._STOP:
-                    running = False
-                elif item is self._INTERRUPT:
-                    if engine is not None:
-                        engine.stop()
-                elif engine is not None:
-                    engine.say(item)
-            except queue.Empty:
-                pass
-            except Exception as exc:
-                self._status(f"Voice queue error: {exc}")
-            if engine is not None and loop_started:
-                try:
+                if engine is not None and local_generation is not None and self._speech_cancelled(local_generation):
+                    engine.stop()
+                    local_generation = None
+                    busy = False
+                if busy:
+                    self._closed.wait(0.01)
+                else:
+                    try:
+                        item = self._tts_queue.get(timeout=0.01)
+                    except queue.Empty:
+                        item = None
+                    if item is self._STOP:
+                        break
+                    if item is not None:
+                        message, generation, selection = item
+                        if not self._speech_cancelled(generation):
+                            provider, config = selection or selected_provider("tts")
+                            use_studio = provider == "studio-tts"
+                            if not provider:
+                                use_studio = os.getenv("JARVIS_TTS_PROVIDER", "").strip().casefold() == "studio"
+                            if use_studio:
+                                self._status("Preparing Studio voice…")
+                            played = use_studio and self._play_studio(message, config, generation)
+                            if not played and engine is not None and not self._speech_cancelled(generation):
+                                engine.say(message)
+                                local_generation = generation
+                if engine is not None and loop_started:
                     engine.iterate()
-                except Exception as exc:
-                    self._status(f"Voice playback error: {exc}")
+                    busy = engine.isBusy()
+                    if not busy:
+                        local_generation = None
+            except Exception as exc:
+                self._status(f"Voice playback error: {type(exc).__name__}")
+                busy = False
+                local_generation = None
+                if engine is not None:
                     try:
                         engine.stop()
                     except Exception:
                         pass
+            with self._state:
+                if self._speaking and not busy and self._tts_queue.empty():
+                    self._speaking = False
+                    self._state.notify_all()
         if engine is not None:
             try:
                 engine.stop()
@@ -225,21 +496,22 @@ class VoiceController:
 
     def stop(self) -> None:
         """Interrupt the current utterance and discard queued speech, keeping TTS ready."""
-        try:
-            while True:
-                self._tts_queue.get_nowait()
-        except queue.Empty:
-            pass
-        except Exception:
-            pass
-        if not self._closed.is_set():
-            self._tts_queue.put_nowait(self._INTERRUPT)
+        with self._state:
+            self._speech_generation += 1
+            try:
+                while True:
+                    self._tts_queue.get_nowait()
+            except queue.Empty:
+                pass
+            if self._studio_fetching:
+                self._speaking = False
+                self._state.notify_all()
 
     def close(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        try:
+        with self._state:
+            if self._closed.is_set():
+                return
+            self._closed.set()
+            self._cancel_capture.set()
             self._tts_queue.put_nowait(self._STOP)
-        except Exception:
-            pass
+            self._state.notify_all()

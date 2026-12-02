@@ -1,0 +1,19 @@
+{
+  "name": "Quick Status",
+  "version": "1.0.0",
+  "description": "Show open tasks or a snapshot of local system resources.",
+  "author": "JARVIS",
+  "permissions": [],
+  "actions": {
+    "tasks": "tasks list",
+    "system": "monitor snapshot"
+  },
+  "settings": [
+    {
+      "key": "title",
+      "label": "Report title",
+      "type": "text",
+      "default": "Quick status"
+    }
+  ]
+}

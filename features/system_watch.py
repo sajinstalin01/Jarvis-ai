@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,10 +17,11 @@ class SystemWatch:
         with self.db() as c:
             c.execute("CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY, at TEXT NOT NULL, cpu REAL, ram REAL, disk REAL, sent INTEGER, received INTEGER)")
             c.execute("CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, at TEXT NOT NULL, message TEXT NOT NULL)")
+    @contextmanager
     def db(self):
-        c = sqlite3.connect(self.db_path, timeout=5)
-        c.row_factory = sqlite3.Row
-        return c
+        with closing(sqlite3.connect(self.db_path, timeout=5)) as connection, connection:
+            connection.row_factory = sqlite3.Row
+            yield connection
     def _settings(self):
         try:
             d=json.loads(self.settings_path.read_text(encoding="utf-8"))

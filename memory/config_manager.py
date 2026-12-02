@@ -5,6 +5,7 @@ Provider secrets remain in .env; this module stores UI preferences only.
 from __future__ import annotations
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import RLock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +34,16 @@ def save_all(data=None, **kwargs):
         current = _read()
         if isinstance(data, dict): current.update(data)
         current.update(kwargs)
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        FILE.write_text(json.dumps(current, indent=2), encoding="utf-8")
+        FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=FILE.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(current, handle, indent=2)
+            temporary.replace(FILE)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return current
 
 def get_state(): return _read()
@@ -62,11 +71,22 @@ def save_mic_sensitivity(value):
     if str(value).lower() in {"low", "normal", "high"}: save_all(mic_sensitivity=str(value).lower())
 def get_plugin_enabled(name): return bool(_read().get("plugins", {}).get(str(name), True))
 def save_plugin_enabled(name, value):
-    data = _read(); data.setdefault("plugins", {})[str(name)] = bool(value); save_all(data)
+    with _LOCK:
+        data = _read()
+        data.setdefault("plugins", {})[str(name)] = bool(value)
+        save_all(data)
 def save_plugin_config(namespace, values):
-    data = _read(); data.setdefault("plugin_config", {})[str(namespace)] = dict(values); save_all(data)
-def get_plugin_settings(): return []
-def get_plugins(): return []
+    with _LOCK:
+        data = _read()
+        data.setdefault("plugin_config", {})[str(namespace)] = dict(values)
+        save_all(data)
+def get_plugin_config(namespace): return dict(get_cfg(namespace))
+def get_plugin_settings():
+    from features.plugins import settings
+    return settings(ROOT / "plugins")
+def get_plugins():
+    from features.plugins import rows
+    return rows(ROOT / "plugins")
 def get_pipeline(): return dict(_read().get("pipeline", {}))
 def get_provider_config(provider_id): return dict(_read().get("providers", {}).get(str(provider_id), {}))
 def get_provider_mode(): return _read().get("provider_mode", "auto")
@@ -76,8 +96,17 @@ def save_providers(mode="auto", pipeline=None, sidecar_first=False, sidecar_prov
     data = _read(); data.update(provider_mode=mode, pipeline=dict(pipeline or {}), sidecar_first=bool(sidecar_first), sidecar_provider=sidecar_provider, providers=dict(providers or {})); data.update(kwargs); save_all(data)
 def save_provider_config(provider_id, values):
     data = _read(); data.setdefault("providers", {})[str(provider_id)] = dict(values); save_all(data)
+def save_provider_selection(pipeline, changes):
+    with _LOCK:
+        data = _read()
+        providers = data.setdefault("providers", {})
+        for provider_id, values in changes.items():
+            providers.setdefault(provider_id, {}).update(values)
+        save_all(data, pipeline=dict(pipeline))
 def save_ns(namespace, values): save_plugin_config(namespace, values)
 def get_desktop_dir(): return str(Path.home() / "Desktop")
 def get_gpu(): return -1
 def get_temp(): return -1
-def get_declaration(provider_id): return None
+def get_declaration(provider_id):
+    from providers.registry import get_declaration as declaration
+    return declaration(provider_id)

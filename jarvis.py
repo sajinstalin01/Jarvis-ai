@@ -148,6 +148,8 @@ from open_command import parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
+from core.wake_word import is_ready as wake_word_ready
+from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer
@@ -183,8 +185,8 @@ class _VoiceCommandRelay(QObject):
     log_requested = pyqtSignal(str)
     reminder_speech_requested = pyqtSignal(str)
     transcript_requested = pyqtSignal(str)
-    answer_requested = pyqtSignal(str, str)
-    error_requested = pyqtSignal(str)
+    answer_requested = pyqtSignal(str, str, bool)
+    error_requested = pyqtSignal(str, bool)
     workflow_tick_requested = pyqtSignal()
 
 
@@ -227,8 +229,9 @@ class JarvisBridge:
         self._voice_relay.workflow_tick_requested.connect(
             self._run_due_workflows_on_ui, Qt.ConnectionType.QueuedConnection
         )
-        self._voice = VoiceController(self._voice_transcript, self._voice_status)
-        self._voice_lock = threading.Lock()
+        self._voice = VoiceController(self._voice_transcript, self._voice_status,
+                                      review_required=True, on_level=self.ui.set_audio_level)
+        self._voice.set_muted(self.ui.muted)
         self.remote = JarvisRemoteServer(self._remote_command, self._remote_status)
         self._reminder_stop = threading.Event()
         self.ui.on_text_command = self.handle_command
@@ -237,9 +240,14 @@ class JarvisBridge:
         self.ui.ptt_hold = self._ptt_hold
         self.ui.on_wake_toggle = self._wake_toggle
         self.ui.on_wake_manual = self._wake_manual
-        self.ui.wake_get_state = lambda: {"ready": False, "enabled": False, "awake": True}
+        self.ui.wake_get_state = self._wake_state
+        self.ui._win.on_mute_changed = self._voice.set_muted
+        self.ui._win.on_voice_preview = self._voice.preview
+        self.ui._win.on_voice_chat = self._voice.set_voice_chat
+        self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
+        self.ui.on_audio_device_change = self._voice.refresh_devices
         self.ui.get_plugins = self._feature_hub.plugin_ui_list
-        self.ui.get_plugin_settings = lambda: []
+        self.ui.get_plugin_settings = self._feature_hub.plugin_settings
         self.ui.on_remote_clicked = self._remote_overlay_request
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
@@ -291,6 +299,10 @@ class JarvisBridge:
 
     def _voice_status_on_ui(self, message):
         self.ui.write_log("VOICE: " + str(message))
+        if message.startswith("Wake word disabled:"):
+            self.ui._win._refresh_wake_btns()
+        if message.startswith("Voice Chat stopped:"):
+            self.ui._win._refresh_voice_chat_btn()
 
     def _voice_transcript(self,text):
         if text: self._voice_relay.transcript_requested.emit(str(text))
@@ -298,14 +310,23 @@ class JarvisBridge:
     def _review_voice_transcript(self,text):
         """Let the user inspect a recognized command before it reaches the router."""
         from PyQt6.QtWidgets import QMessageBox
-        answer=QMessageBox.question(self.ui._win,"Review voice command",
-            "JARVIS heard:\n\n"+str(text)[:1000]+"\n\nRun this command?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer==QMessageBox.StandardButton.Yes:
-            self.handle_command(text)
-        else:
-            self.ui.write_log("VOICE: Command discarded after review.")
+        response_pending = False
+        try:
+            if self.ui.muted:
+                return
+            answer = QMessageBox.question(
+                self.ui._win, "Review voice command",
+                "JARVIS heard:\n\n" + str(text)[:1000] + "\n\nRun this command?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes and not self.ui.muted:
+                response_pending = self.handle_command(text, voice_turn=True)
+            else:
+                self.ui.write_log("VOICE: Command discarded after review.")
+        finally:
+            if not response_pending:
+                self._voice.finish_review()
 
     def _ptt_enable(self, enabled):
         return "window" if enabled else ""
@@ -315,10 +336,15 @@ class JarvisBridge:
             self._voice.listen_once()
 
     def _wake_toggle(self, enabled):
-        return "Wake-word listening is not bundled in this build. Use the microphone / push-to-talk control."
+        self._voice.set_wake_word(enabled)
+        if enabled:
+            self.ui.write_log("VOICE: Say 'Hey Jarvis', then wait for the command prompt.")
 
     def _wake_manual(self):
-        self.ui.write_log("VOICE: Wake-word engine is not configured; use push-to-talk.")
+        self._voice.toggle_wake_pause()
+
+    def _wake_state(self):
+        return {"ready": wake_word_ready(), **self._voice.wake_state()}
 
     def interrupt(self):
         """Stop queued/current speech without touching Qt widgets from the audio thread."""
@@ -653,7 +679,7 @@ class JarvisBridge:
             return safe_calculate(raw[10:].strip())
         return None
 
-    def handle_command(self, text):
+    def handle_command(self, text, *, voice_turn=False):
         """Route local actions on the Qt thread; keep network AI calls off it."""
         prompt = str(text or "").strip()
         if not prompt:
@@ -688,7 +714,7 @@ class JarvisBridge:
             context, memories = self._context(prompt)
             threading.Thread(
                 target=self._generate_response_worker,
-                args=(prompt, context, memories),
+                args=(prompt, context, memories, voice_turn),
                 daemon=True,
                 name="JarvisAIResponse",
             ).start()
@@ -698,27 +724,41 @@ class JarvisBridge:
         finally:
             if not async_started:
                 self.ui.set_state("LISTENING")
+        return async_started
 
-    def _generate_response_worker(self, prompt, context, memories):
+    def _generate_response_worker(self, prompt, context, memories, voice_turn=False):
         """Perform provider I/O off-thread and return results through Qt signals."""
         try:
+            primary, settings = selected_provider("llm")
+            model = settings.get("model") or None
             answer, provider = generate_response(
-                prompt, context=context, saved_memories=memories
+                prompt, context=context, saved_memories=memories, primary=primary,
+                groq_model=model if primary == "groq" else None,
+                gemini_model=model if primary == "gemini" else None,
+                timeout=20,
             )
             self._remember_history("JARVIS", answer)
-            self._voice_relay.answer_requested.emit(str(answer), str(provider or ""))
+            self._voice_relay.answer_requested.emit(str(answer), str(provider or ""), voice_turn)
         except Exception as exc:
             self._voice_relay.error_requested.emit(
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}: {exc}", voice_turn
             )
 
-    def _ai_answer_on_ui(self, answer, provider):
-        self._log_answer(str(answer), str(provider or ""))
-        self.ui.set_state("LISTENING")
+    def _ai_answer_on_ui(self, answer, provider, voice_turn=False):
+        try:
+            self._log_answer(str(answer), str(provider or ""))
+            self.ui.set_state("LISTENING")
+        finally:
+            if voice_turn:
+                self._voice.finish_review()
 
-    def _ai_error_on_ui(self, message):
-        self.ui.write_log("ERR: " + str(message))
-        self.ui.set_state("LISTENING")
+    def _ai_error_on_ui(self, message, voice_turn=False):
+        try:
+            self.ui.write_log("ERR: " + str(message))
+            self.ui.set_state("LISTENING")
+        finally:
+            if voice_turn:
+                self._voice.finish_review()
 
     def _reminder_loop(self):
         while not self._reminder_stop.wait(5):
@@ -745,7 +785,7 @@ def main():
     load_custom_fonts()
     font_family = get_font_settings()["font_family"]
     apply_realistic_theme(_ui_module, app, font_family=font_family)
-    ui = JarvisUI(str(ROOT / "assets" / "face.png"))
+    ui = JarvisUI("")  # The HUD builds its avatar from the procedural mesh.
     polish_window(ui._win, font_family=font_family)
     try:
         install_font_menu(ui._win, app)

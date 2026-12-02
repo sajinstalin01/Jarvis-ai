@@ -42,29 +42,53 @@ def is_installed() -> bool:
 
 
 def is_ready() -> bool:
-    """True if openwakeword is installed AND its model files are present on disk.
+    """Find the ONNX model files without importing the optional runtime."""
+    from importlib.util import find_spec
 
-    This is a cheap, DETERMINISTIC file-existence check. It deliberately does NOT
-    construct a Model to probe readiness — doing that is slow and, worse, can clash
-    with the detector's own Model when it's already running, which intermittently
-    returned False and made the UI flicker to 'not downloaded'. Never raises.
-    """
-    if not is_installed():
-        return False
     try:
-        import openwakeword
-        models_dir = Path(openwakeword.__file__).resolve().parent / "resources" / "models"
-        if not models_dir.is_dir():
+        spec = find_spec("openwakeword")
+        if spec is None or not spec.origin:
             return False
-        has_wake = (any(models_dir.glob(f"{WAKE_MODEL}*.onnx"))
-                    or any(models_dir.glob(f"{WAKE_MODEL}*.tflite")))
-        has_mel = (any(models_dir.glob("melspectrogram*.onnx"))
-                   or any(models_dir.glob("melspectrogram*.tflite")))
-        has_emb = (any(models_dir.glob("embedding_model*.onnx"))
-                   or any(models_dir.glob("embedding_model*.tflite")))
-        return bool(has_wake and has_mel and has_emb)
+        models_dir = Path(spec.origin).parent / "resources" / "models"
+        return all(any(path.is_file() and path.stat().st_size for path in models_dir.glob(f"{name}*.onnx"))
+                   for name in (WAKE_MODEL, "melspectrogram", "embedding_model"))
     except Exception:
         return False
+
+
+def load_model():
+    """Load the single local wake-word model in the caller's worker thread."""
+    from openwakeword.model import Model
+
+    return Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+
+
+def _download_onnx_models() -> None:
+    from tempfile import NamedTemporaryFile
+    from urllib.request import urlopen
+
+    from openwakeword import FEATURE_MODELS, MODELS
+
+    for model in (*FEATURE_MODELS.values(), MODELS[WAKE_MODEL]):
+        target = Path(model["model_path"]).with_suffix(".onnx")
+        if target.is_file() and target.stat().st_size:
+            continue
+        url = model["download_url"].rsplit(".", 1)[0] + ".onnx"
+        with urlopen(url, timeout=30) as response:
+            data = response.read()
+        if not data:
+            raise RuntimeError(f"Empty model download: {target.name}")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(data)
+            temporary.replace(target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def install_and_download(logger: Callable[[str], None] = print,
@@ -90,11 +114,7 @@ def install_and_download(logger: Callable[[str], None] = print,
         logger("Wake word: downloading models…")
         _tell("Wake word: downloading models…")
         try:
-            import openwakeword.utils as _u
-            try:
-                _u.download_models([WAKE_MODEL])
-            except TypeError:
-                _u.download_models()   # older signature downloads the default set
+            _download_onnx_models()
         except Exception as e:
             return False, f"model download failed: {e}"
 
@@ -135,8 +155,7 @@ class WakeWordDetector:
         if self._running:
             return True
         try:
-            from openwakeword.model import Model
-            self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+            self._model = load_model()
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
             self._notify("Wake word unavailable — use the WAKE NOW button.")

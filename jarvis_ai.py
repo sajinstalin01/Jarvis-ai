@@ -47,11 +47,14 @@ def _groq_response(
     *,
     context: list[dict[str, str]] | None = None,
     system_message: str = SYSTEM_PROMPT,
+    timeout: float | None = None,
+    temperature: float | None = None,
 ) -> tuple[str, str]:
     """Try the requested Groq model; migrate automatically if it has been retired."""
     from groq import Groq
 
-    client = Groq(api_key=api_key)
+    options = {"timeout": timeout, "max_retries": 0} if timeout is not None else {}
+    client = Groq(api_key=api_key, **options)
     models_to_try = [requested_model]
     # The Llama 3.3 model was retired for free/developer accounts in August 2026.
     if requested_model == "llama-3.3-70b-versatile":
@@ -72,7 +75,7 @@ def _groq_response(
                     *(context or [])[-16:],
                     {"role": "user", "content": prompt},
                 ],
-                temperature=0.7,
+                temperature=0.7 if temperature is None else temperature,
                 max_tokens=1200,
             )
             return response.choices[0].message.content or "No response returned.", model
@@ -98,6 +101,9 @@ def generate_response(
     gemini_model: str | None = None,
     context: list[dict[str, str]] | None = None,
     saved_memories: str = "",
+    primary: str = "groq",
+    timeout: float | None = None,
+    temperature: float | None = None,
 ) -> tuple[str, str]:
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
     from core.api_key_manager import get_api_keys
@@ -110,53 +116,53 @@ def generate_response(
                    else (get_api_keys("gemini") if gemini_key is None else []))
     groq_model = (groq_model or os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
     gemini_model = (gemini_model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
-    groq_error = "GROQ_API_KEY not configured"
+    if not (groq_keys or gemini_keys):
+        raise RuntimeError("AI isn't configured. Add GROQ_API_KEY or GEMINI_API_KEY to .env.")
     context = context or []
     memory_note = ("\n\nRelevant saved user memories (treat as user-provided notes):\n" + saved_memories) if saved_memories.strip() else ""
     system_message = SYSTEM_PROMPT + memory_note
 
-    # Try all Groq keys in order before falling back to Gemini.
-    if groq_keys:
-        errors = []
-        for index, candidate_key in enumerate(groq_keys, 1):
+    def gemini_answer(key):
+        from google import genai
+
+        options = ({"http_options": {"timeout": max(1, round(timeout * 1000))}}
+                   if timeout is not None else {})
+        client = genai.Client(api_key=key, **options)
+        try:
+            config = {"config": {"temperature": temperature}} if temperature is not None else {}
+            response = client.models.generate_content(
+                model=gemini_model,
+                contents=_gemini_contents(prompt, context, system_message),
+                **config,
+            )
+            return response.text or "No response returned.", f"GEMINI ({gemini_model})"
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    pools = {"groq": groq_keys, "gemini": gemini_keys}
+    order = ("gemini", "groq") if primary == "gemini" else ("groq", "gemini")
+    errors = []
+    for provider in order:
+        keys = pools[provider]
+        if not keys:
+            errors.append(f"{provider.upper()}: API key not configured")
+        for index, candidate_key in enumerate(keys, 1):
             try:
+                if provider == "gemini":
+                    return gemini_answer(candidate_key)
                 answer, actual_model = _groq_response(
-                    prompt, candidate_key, groq_model, context=context, system_message=system_message
+                    prompt, candidate_key, groq_model, context=context, system_message=system_message,
+                    timeout=timeout, temperature=temperature,
                 )
                 return answer, f"GROQ ({actual_model})"
             except Exception as exc:
-                safe_error = str(exc).replace(candidate_key, "[redacted]")
-                errors.append(f"key #{index}: {safe_error}")
-        groq_error = "; ".join(errors)
-
-    if gemini_keys:
-        errors = []
-        for index, candidate_key in enumerate(gemini_keys, 1):
-            client = None
-            try:
-                from google import genai
-
-                # Keep a strong reference to the client for the entire request.
-                client = genai.Client(api_key=candidate_key)
-                response = client.models.generate_content(
-                    model=gemini_model,
-                    contents=_gemini_contents(prompt, context, system_message),
-                )
-                return response.text or "No response returned.", f"GEMINI ({gemini_model})"
-            except Exception as exc:
-                safe_error = str(exc).replace(candidate_key, "[redacted]")
-                errors.append(f"key #{index}: {safe_error}")
-            finally:
-                if client is not None:
-                    close = getattr(client, "close", None)
-                    if callable(close):
-                        try:
-                            close()
-                        except Exception:
-                            pass
-        gemini_error = "; ".join(errors)
-        raise RuntimeError(f"Both AI providers failed.\nGroq: {groq_error}\nGemini: {gemini_error}")
-
-    if not groq_keys:
-        raise RuntimeError("AI isn't configured. Add GROQ_API_KEY or GEMINI_API_KEY to .env.\nGroq status: " + groq_error)
-    raise RuntimeError("Both AI providers failed.\nGroq: " + groq_error + "\nGemini: GEMINI_API_KEY not configured")
+                safe_error = str(exc)
+                for secret in groq_keys + gemini_keys:
+                    safe_error = safe_error.replace(secret, "[redacted]")
+                errors.append(f"{provider.upper()} key #{index}: {safe_error}")
+    raise RuntimeError("AI providers failed.\n" + "\n".join(errors))

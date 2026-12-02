@@ -1,0 +1,74 @@
+"""Test the new voice, preferences and plugin integration without hardware."""
+import base64
+import io
+import json
+import shutil
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+from core.audio_devices import WAKE_CHIME, play_wave
+from core.studio_speech import render_studio
+from features.hub import FeatureHub
+from memory import config_manager
+from providers.registry import build, selected
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DesktopIntegrationTests(unittest.TestCase):
+    def test_playback_asset_is_valid_pcm_and_uses_selected_output(self):
+        with wave.open(str(WAKE_CHIME), "rb") as cue:
+            self.assertEqual((cue.getnchannels(), cue.getsampwidth(), cue.getframerate()), (1, 2, 24_000))
+            self.assertLess(cue.getnframes() / cue.getframerate(), 0.5)
+        with patch("core.audio_devices._play_pcm") as playback:
+            play_wave(WAKE_CHIME.read_bytes(), "Headphones")
+            self.assertEqual(playback.call_args.args[4], "Headphones")
+            play_wave(WAKE_CHIME, cancelled=lambda: True)
+            playback.assert_called_once()
+
+    def test_studio_request_uses_existing_key_and_extracts_wav(self):
+        payload = {"steps": [{"type": "model_output", "content": [
+            {"type": "audio", "data": base64.b64encode(b"wave-data").decode()},
+        ]}]}
+        with patch("core.api_key_manager.get_api_keys", return_value=["fake-key"]), patch(
+            "core.studio_speech.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())
+        ) as request:
+            self.assertEqual(render_studio("Ready.", {"voice_id": "Charon"}), b"wave-data")
+        sent = request.call_args.args[0]
+        self.assertEqual(sent.get_header("X-goog-api-key"), "fake-key")
+        config = json.loads(sent.data)
+        self.assertFalse(config["store"])
+        self.assertEqual(config["generation_config"]["speech_config"][0]["voice"], "Charon")
+
+    def test_provider_selection_round_trip_and_background_adapter(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            config_manager, "FILE", Path(directory) / "preferences.json"
+        ):
+            config_manager.save_provider_selection({"llm": "gemini", "tts": "studio-tts"},
+                                                   {"gemini": {"model": "selected-model"}})
+            self.assertEqual(selected("llm"), ("gemini", {"model": "selected-model"}))
+            self.assertEqual(selected("stt"), ("", {}))
+            with patch("jarvis_ai.generate_response", return_value=("Reply", "GEMINI")) as chat:
+                provider, settings = selected("llm")
+                self.assertEqual(build(provider, settings).complete([{"role": "user", "content": "Question"}]),
+                                 ("Reply", []))
+            self.assertEqual(chat.call_args.kwargs["gemini_model"], "selected-model")
+            self.assertEqual(chat.call_args.kwargs["groq_key"], "")
+
+    def test_bundled_plugin_uses_settings_and_respects_disabled_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / "plugins" / "quick-status", root / "plugins" / "quick-status")
+            with patch.object(config_manager, "FILE", root / "preferences.json"):
+                hub = FeatureHub(root)
+                self.assertIn("quick-status", hub.dispatch("plugins list"))
+                config_manager.save_plugin_config("quick-status", {"title": "Work overview"})
+                self.assertIn("Work overview", hub.dispatch("plugin quick-status run tasks"))
+                self.assertEqual(hub.plugin_settings()[0]["values"]["title"], "Work overview")
+                config_manager.save_plugin_enabled("Quick Status", False)
+                self.assertIn("disabled", hub.dispatch("plugin quick-status run tasks"))
+                self.assertEqual(hub.plugin_settings(), [])

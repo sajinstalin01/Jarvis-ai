@@ -68,6 +68,9 @@ class PCOperator:
   if m:return self.press_key(m.group(1))
   m=re.fullmatch(r"pc settings? (wifi|wi-fi|bluetooth|display|sound|brightness|power|network)",s,re.I)
   if m:return self.settings(m.group(1).casefold())
+  if p=="pc volume status":
+   from actions.computer_settings import volume_status
+   return volume_status()
   m=re.fullmatch(r"pc volume (up|down|mute)",s,re.I)
   if m:return self.volume(m.group(1).casefold())
   m=re.fullmatch(r"pc volume set (\d{1,3})",s,re.I)
@@ -242,9 +245,8 @@ class PCOperator:
   if not ok:return msg
   if platform.system()!="Windows":return "Direct master-volume adjustment currently requires Windows."
   try:
-   from pycaw.pycaw import AudioUtilities
-   device=AudioUtilities.GetSpeakers()
-   device.EndpointVolume.SetMasterVolumeLevelScalar(value/100.0,None)
+   from actions.computer_settings import volume_set
+   volume_set(value)
    return f"System master volume set to {value}%."
   except ImportError:return "Direct volume setting needs pycaw. Install with: python -m pip install pycaw"
   except Exception as e:return "Could not set master volume: "+str(e)

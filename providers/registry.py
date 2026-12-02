@@ -1,7 +1,105 @@
-"""Registry interface for optional provider settings.
+"""Speech and chat providers supported by the desktop assistant."""
+from copy import deepcopy
+from dataclasses import dataclass
 
-The active chat backend is jarvis_ai.py (Groq with Gemini fallback). This empty
-registry keeps the optional pipeline editor honest until providers are added.
-"""
-def discover(kind): return []
-def get_declaration(provider_id): return None
+from providers.base import Field
+
+
+def _declaration(provider_id, kind, label, local, *fields):
+    return {
+        "id": provider_id, "kind": kind, "label": label, "needs": fields,
+        "_module": "registry",
+        "catalog": ({"id": provider_id, "label": label, "local": local},),
+    }
+
+
+VOICES = ("Orus", "Charon", "Kore", "Zephyr", "Aoede", "Puck")
+_PROVIDERS = {
+    entry["id"]: entry
+    for entry in (
+        _declaration("google-stt", "stt", "Google speech recognition", False),
+        _declaration("whisper", "stt", "Whisper (local)", True, Field("model", "Whisper model", "base")),
+        _declaration("groq", "llm", "Groq first, Gemini fallback", False, Field("model", "Groq model")),
+        _declaration("gemini", "llm", "Gemini first, Groq fallback", False, Field("model", "Gemini model")),
+        _declaration("system-tts", "tts", "System voice (local)", True),
+        _declaration("studio-tts", "tts", "Gemini Studio voice", False,
+                     Field("voice_id", "Voice", "Orus", "choice", VOICES),
+                     Field("model", "Speech model", "gemini-3.8-flash-lite-tts")),
+    )
+}
+
+
+def discover(kind):
+    return [deepcopy(entry) for entry in _PROVIDERS.values() if entry["kind"] == kind]
+
+
+def get_declaration(provider_id):
+    return deepcopy(_PROVIDERS.get(provider_id))
+
+
+def selected(kind):
+    from memory.config_manager import get_pipeline, get_provider_config
+
+    provider_id = get_pipeline().get(kind, "")
+    declaration = _PROVIDERS.get(provider_id)
+    if declaration is None or declaration["kind"] != kind:
+        return "", {}
+    return provider_id, get_provider_config(provider_id)
+
+
+def missing_fields(provider_id, config):
+    from core.api_key_manager import get_api_keys
+
+    if provider_id not in _PROVIDERS:
+        return ["supported provider"]
+    key_provider = {"groq": "groq", "gemini": "gemini", "studio-tts": "gemini"}.get(provider_id)
+    if key_provider and not (str(config.get("api_key") or "").strip() or get_api_keys(key_provider)):
+        return [key_provider.upper() + "_API_KEY"]
+    return []
+
+
+@dataclass(frozen=True)
+class ChatProvider:
+    provider_id: str
+    config: dict
+
+    def probe(self):
+        from core.api_key_manager import get_api_keys, probe_api_key
+
+        key = str(self.config.get("api_key") or "").strip() or next(iter(get_api_keys(self.provider_id)), "")
+        result = probe_api_key(self.provider_id, key)
+        return result["status"] == "VALID", result["detail"]
+
+    def complete(self, messages, *, tools=None, timeout=None, temperature=None):
+        """Adapt the background Gemini helper's text requests to the chat backend."""
+        from jarvis_ai import generate_response
+
+        rendered = []
+        for entry in messages:
+            content = entry.get("content")
+            if isinstance(content, list):
+                if any(part.get("type") != "text" for part in content):
+                    raise ValueError("This background provider accepts text only.")
+                content = "\n".join(part.get("text", "") for part in content)
+            if content:
+                rendered.append({"role": entry.get("role", "user"), "content": str(content)})
+        if not rendered:
+            raise ValueError("No text to send to the provider.")
+        key = str(self.config.get("api_key") or "").strip() or None
+        model = str(self.config.get("model") or "").strip() or None
+        options = ({"groq_key": key, "gemini_key": "", "groq_model": model}
+                   if self.provider_id == "groq" else
+                   {"groq_key": "", "gemini_key": key, "gemini_model": model})
+        answer, _ = generate_response(rendered[-1]["content"], context=rendered[:-1],
+                                      timeout=timeout, temperature=temperature, **options)
+        return answer, []
+
+
+def build(provider_id, config):
+    if provider_id in {"groq", "gemini"}:
+        return ChatProvider(provider_id, dict(config))
+    raise ValueError(f"No text chat adapter for {provider_id!r}.")
+
+
+def reset():
+    """Providers are built from the current configuration on each use."""

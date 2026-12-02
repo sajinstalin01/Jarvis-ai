@@ -32,7 +32,7 @@ from PyQt6.QtCore import (
     QUrl, QThread, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
+    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont, QIcon,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
@@ -70,6 +70,7 @@ def _base_dir() -> Path:
 BASE_DIR   = _base_dir()
 CONFIG_DIR = BASE_DIR / "config"
 API_FILE   = CONFIG_DIR / "api_keys.json"
+APP_ICON = BASE_DIR / "assets" / "jarvis.ico"
 
 
 def _read_full_config() -> dict:
@@ -2253,7 +2254,7 @@ class AudioDeviceOverlay(_HudOverlay):
             self._out_box.currentIndexChanged.connect(
                 lambda _i: self._volume_follows_device())
 
-        note = QLabel("Applying reconnects the session. Your conversation is kept.")
+        note = QLabel("The selected speakers play Studio voice and sound tests. The system voice uses your OS default.")
         note.setWordWrap(True)
         note.setFont(QFont("Courier New", 7))
         note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
@@ -2388,13 +2389,12 @@ class AudioDeviceOverlay(_HudOverlay):
     def _apply(self):
         from memory.config_manager import (
             get_input_device, get_output_device,
-            save_input_device, save_output_device,
+            save_all,
         )
         new_in  = self._in_box.currentData()  or ""
         new_out = self._out_box.currentData() or ""
         changed = (new_in != get_input_device()) or (new_out != get_output_device())
-        save_input_device(new_in)
-        save_output_device(new_out)
+        save_all(input_device=new_in, output_device=new_out)
         self.hide()
         # Only rebuild the session if something actually moved — a no-op Apply
         # should not cost a reconnect.
@@ -4277,6 +4277,8 @@ class MainWindow(QMainWindow):
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — {APP_VERSION}")
+        if APP_ICON.is_file():
+            self.setWindowIcon(QIcon(str(APP_ICON)))
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
@@ -4291,12 +4293,16 @@ class MainWindow(QMainWindow):
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
         self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
+        self.on_voice_preview = None
+        self.on_voice_chat = None
+        self.voice_chat_enabled = None
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
-        self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
-        self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
+        self.on_wake_toggle    = None   # callable: (enabled: bool) -> None
+        self.on_wake_manual    = None   # callable: () -> None — pause/resume wake detection
+        self.on_mute_changed   = None   # callable: (muted: bool) -> None
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
@@ -5042,7 +5048,10 @@ class MainWindow(QMainWindow):
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
         ico_path = Path(__file__).resolve().parent / "config" / "jarvis.ico"
         if not ico_path.exists():
-            self._build_jarvis_icon(ico_path)
+            if APP_ICON.is_file():
+                ico_path = APP_ICON
+            else:
+                self._build_jarvis_icon(ico_path)
 
         try:
             _os = platform.system()
@@ -5635,6 +5644,11 @@ class MainWindow(QMainWindow):
         self._wake_btn.setStyleSheet(self._BTN_DIM)
         self._wake_sleep_btn.hide()
 
+        self._voice_chat_btn = _row(QPushButton())
+        self._voice_chat_btn.clicked.connect(self._toggle_voice_chat)
+        self._voice_chat_btn.setToolTip("Listen for one command at a time and reopen the microphone after each reply.")
+        self._refresh_voice_chat_btn()
+
         self._ptt_btn = _row(QPushButton())
         self._ptt_btn.clicked.connect(self._toggle_ptt)
         self._refresh_talk_btns()
@@ -5677,6 +5691,7 @@ class MainWindow(QMainWindow):
         if checked:
             self._close_setup()
             self._refresh_wake_btns()   # cheap now: the state was warmed at boot
+            self._refresh_voice_chat_btn()
             self._position_ctrl_drawer()
             self._ctrl_drawer.show()
             self._ctrl_drawer.raise_()
@@ -6445,9 +6460,7 @@ class MainWindow(QMainWindow):
     # ── Wake word settings ───────────────────────────────────────────────────
 
     def _wake_state(self) -> dict:
-        """Combined state for the two wake-word buttons. Readiness is a cheap,
-        deterministic on-disk check now (see core.wake_word.is_ready), so there
-        is nothing to cache — the button never flickers to a stale value."""
+        """Return the current model readiness and session controls."""
         if self.wake_get_state:
             try:
                 s = self.wake_get_state()
@@ -6456,18 +6469,17 @@ class MainWindow(QMainWindow):
                         "awake": bool(s.get("awake"))}
             except Exception:
                 pass
-        # Before JarvisLive has wired its callback (drawer built at startup).
-        ready, enabled = False, False
+        # The settings drawer may be built before the bridge is connected.
+        ready = False
         try:
             from core.wake_word import is_ready
-            from memory.config_manager import get_wake_word_enabled
-            ready, enabled = is_ready(), get_wake_word_enabled()
+            ready = is_ready()
         except Exception:
             pass
-        return {"ready": ready, "enabled": enabled, "awake": True}
+        return {"ready": ready, "enabled": False, "awake": True}
 
     def _refresh_wake_btns(self):
-        if not hasattr(self, '_wake_btn'):
+        if not hasattr(self, '_wake_btn') or getattr(self, '_wake_installing', False):
             return
         st = self._wake_state()
         _on = f"""
@@ -6486,10 +6498,11 @@ class MainWindow(QMainWindow):
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
         elif st["enabled"]:
-            self._wake_btn.setText("🎙  WAKE WORD: ON")
+            label = "MUTED" if self._muted else "ON" if st["awake"] else "PAUSED"
+            self._wake_btn.setText(f"🎙  WAKE WORD: {label}")
             self._wake_btn.setStyleSheet(_on)
             self._wake_sleep_btn.show()
-            self._wake_sleep_btn.setText("😴  SLEEP NOW" if st["awake"] else "👂  WAKE NOW")
+            self._wake_sleep_btn.setText("😴  PAUSE WAKE WORD" if st["awake"] else "👂  RESUME WAKE WORD")
             self._wake_sleep_btn.setStyleSheet(_off)
         else:
             self._wake_btn.setText("🎙  WAKE WORD: OFF")
@@ -6623,6 +6636,7 @@ class MainWindow(QMainWindow):
         st = self._wake_state()
         if not st["ready"]:
             # First time: download openwakeword + model in a worker thread.
+            self._wake_installing = True
             self._wake_btn.setText("⬇  DOWNLOADING… (one-time)")
             self._wake_btn.setEnabled(False)
             def _work():
@@ -6632,15 +6646,9 @@ class MainWindow(QMainWindow):
                         logger=lambda m: self._log_sig.emit(f"SYS: {m}"))
                 except Exception as e:
                     ok, msg = False, str(e)
-                if ok and self.on_wake_toggle:
-                    try:
-                        self.on_wake_toggle(True)   # auto-enable after a successful download
-                    except Exception:
-                        pass
                 self._wake_dl_sig.emit(ok, msg)
             threading.Thread(target=_work, daemon=True).start()
             return
-        # Already downloaded → just flip enabled/disabled through JarvisLive.
         if self.on_wake_toggle:
             try:
                 self.on_wake_toggle(not st["enabled"])
@@ -6649,7 +6657,11 @@ class MainWindow(QMainWindow):
         self._refresh_wake_btns()
 
     def _on_wake_install_done(self, ok: bool, msg: str):
-        self._log_sig.emit(f"SYS: {'Wake word ready.' if ok else 'Wake word setup failed: ' + msg}")
+        self._wake_installing = False
+        if ok:
+            self._log_sig.emit("SYS: Wake word ready. Select WAKE WORD: OFF to turn it on.")
+        else:
+            self._log_sig.emit("SYS: Wake word setup failed: " + msg)
         self._refresh_wake_btns()
 
     def _tap_wake_manual(self):
@@ -6659,6 +6671,18 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self._refresh_wake_btns()
+
+    def _toggle_voice_chat(self):
+        if self.on_voice_chat and self.voice_chat_enabled:
+            self.on_voice_chat(not self.voice_chat_enabled())
+            self._refresh_voice_chat_btn()
+
+    def _refresh_voice_chat_btn(self):
+        if not hasattr(self, '_voice_chat_btn'):
+            return
+        enabled = bool(self.voice_chat_enabled and self.voice_chat_enabled())
+        status = "MUTED" if enabled and self._muted else "ON" if enabled else "OFF"
+        self._voice_chat_btn.setText(f"🎙  VOICE CHAT: {status}")
 
     def _update_brief_btn(self, enabled: bool):
         if not hasattr(self, '_brief_btn'):
@@ -6793,38 +6817,15 @@ class MainWindow(QMainWindow):
     # ── Engine & providers ───────────────────────────────────────────────────
 
     def _open_providers(self):
-        """Open the engine panel. Everything it needs is imported on this call.
+        from settings_hub import EngineSettingsDialog
 
-        A failure here must not take the drawer with it — the folder can be
-        deleted, which is the point of it being a folder, and the honest answer
-        to that is a line in the log rather than a traceback.
-        """
-        try:
-            ov = ProvidersOverlay(parent=self.centralWidget())
-        except ImportError:
-            self._log.append_log(
-                "SYS: The providers folder is not installed — "
-                "the assistant runs on Gemini Live.")
-            return
-        except Exception as e:
-            self._log.append_log(f"SYS: Provider settings unavailable: {e}")
-            return
-        ov.changed.connect(self._on_providers_applied)
-        self._centre_overlay(ov)
-        self._providers_overlay = ov        # keep a reference so it isn't GC'd
+        dialog = EngineSettingsDialog(self, preview=self.on_voice_preview)
+        dialog.saved.connect(self._on_providers_applied)
+        self._providers_overlay = dialog
+        dialog.open()
 
     def _on_providers_applied(self):
-        """Rebuild the session so the new engine takes over.
-
-        Reuses the audio-device callback rather than adding a second one: both
-        mean 'the conversation has to be rebuilt', main.py already keeps the
-        transcript across such a rebuild through session resumption, and one
-        path that is known to work is better than two that look alike."""
-        self._log.append_log("SYS: Engine settings saved — reconnecting.")
-        if self.on_audio_device_change:
-            self.on_audio_device_change()
-
-    # ── Memory panel ─────────────────────────────────────────────────────────
+        self._log.append_log("SYS: Engine and voice settings saved.")
 
     def _open_memory_panel(self):
         ov = MemoryOverlay(parent=self.centralWidget())
@@ -6932,7 +6933,11 @@ class MainWindow(QMainWindow):
             return
         self._muted = muted
         self.hud.muted = muted
+        if self.on_mute_changed:
+            self.on_mute_changed(muted)
         self._style_mute_btn()
+        self._refresh_wake_btns()
+        self._refresh_voice_chat_btn()
         if muted:
             self._apply_state("MUTED")
             self._log.append_log("SYS: Microphone muted." + (f" {note}" if note else ""))
