@@ -131,14 +131,15 @@ from open_command import parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
-from core.command_control import HANDS_FREE_DIRECT, control_action, normalize as normalize_command_control
+from core.command_control import control_action, normalize as normalize_command_control
+from hud_services import local_greeting
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
 from memory.config_manager import get_state as get_preferences
 from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
-from jarvis_remote import JarvisRemoteServer
+from jarvis_remote import JarvisRemoteServer, relay_origin
 from jarvis_services import JarvisStore, SAFE_WEBSITES, developer_diagnostics, parse_reminder_command, system_metrics
 from voice_control import VoiceController
 
@@ -212,7 +213,7 @@ class JarvisBridge:
         self._watch_timer.start()
         self._voice_relay.log_requested.connect(self._log_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.reminder_speech_requested.connect(self._speak_reminder_on_ui, Qt.ConnectionType.QueuedConnection)
-        self._voice_relay.transcript_requested.connect(self._review_voice_transcript, Qt.ConnectionType.QueuedConnection)
+        self._voice_relay.transcript_requested.connect(self._dispatch_voice_transcript, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.answer_requested.connect(
             self._ai_answer_on_ui, Qt.ConnectionType.QueuedConnection
         )
@@ -248,6 +249,7 @@ class JarvisBridge:
         self.app_control.voice_confirmation = self._action_voice_confirmation
         self._voice.set_muted(self.ui.muted)
         self.remote = JarvisRemoteServer(self._remote_command, self._remote_status)
+        self._remote_public_base = ""
         self._reminder_stop = threading.Event()
         self._last_briefing_day = None
         self._api_check_lock = threading.Lock()
@@ -268,7 +270,8 @@ class JarvisBridge:
         self.ui._win.remote_devices = self.remote.devices
         self.ui._win.rotate_remote_key = lambda: self._remote_overlay_request(rotate=True)
         self.ui._win.stop_remote_session = self.remote.stop
-        self.ui._win.on_voice_chat = self._voice.set_voice_chat
+        self.ui._win.on_voice_chat = self._set_always_listening
+        self.ui._win.on_desktop_preferences = self._apply_desktop_preferences
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
         self.ui._win.dashboard_tasks = self._feature_hub.dashboard_tasks
         self.ui._win._dashboard.refresh()
@@ -348,39 +351,35 @@ class JarvisBridge:
     def _voice_transcript(self,text):
         if text: self._voice_relay.transcript_requested.emit(str(text))
 
-    def _review_voice_transcript(self,text):
-        """Let the user inspect a recognized command before it reaches the router."""
-        from PyQt6.QtWidgets import QMessageBox
+    def _dispatch_voice_transcript(self, text):
+        """Route recognized speech through the same dispatcher as typed input."""
         response_pending = False
         try:
             if self.ui.muted:
                 return
-            if control_action(text):
-                self.handle_command(text)
-                return
-            if self._commands_paused:
-                self.ui.write_log("SYS: Commands are paused. Say ‘resume’ to continue.")
-                return
-            detail = "JARVIS heard:\n\n" + str(text)[:1000] + "\n\nRun this command?"
-            hands_free = bool(get_preferences().get("hands_free"))
-            if hands_free:
-                approved = (normalize_command_control(text) in HANDS_FREE_DIRECT
-                            or self._confirm_spoken("Review voice command", detail))
-            else:
-                answer = QMessageBox.question(self.ui._win, "Review voice command", detail,
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-                approved = answer == QMessageBox.StandardButton.Yes
-            if approved and not self.ui.muted and not self._commands_paused:
-                self._voice_command_depth += 1
-                try:
-                    response_pending = self.handle_command(text, voice_turn=True)
-                finally:
-                    self._voice_command_depth -= 1
-            else:
-                self.ui.write_log("VOICE: Command discarded after review.")
+            self._voice_command_depth += 1
+            try:
+                response_pending = self.handle_command(text, voice_turn=True)
+            finally:
+                self._voice_command_depth -= 1
         finally:
             if not response_pending:
                 self._voice.finish_review()
+
+    def _apply_desktop_preferences(self):
+        self._voice.set_voice_chat(bool(get_preferences().get("always_listen")))
+        self.ui._win._refresh_voice_chat_btn()
+
+    def _set_always_listening(self, enabled):
+        from memory.config_manager import save_all
+
+        try:
+            save_all(always_listen=bool(enabled))
+        except OSError:
+            self.ui.write_log("VOICE: Could not save the always-on microphone setting.")
+            return
+        self._apply_desktop_preferences()
+        self.ui.write_log("VOICE: Always-on microphone enabled." if enabled else "VOICE: Always-on microphone off.")
 
     def _action_voice_confirmation(self, title, detail):
         if self._voice_command_depth and get_preferences().get("hands_free") and not self.ui.muted:
@@ -525,7 +524,7 @@ class JarvisBridge:
             print("[JARVIS] Shutdown warning:", exc)
 
     def _remote_status(self):
-        return system_metrics()
+        return {**system_metrics(), "commands_paused": self._commands_paused, **self._voice.remote_status()}
 
     def _remote_command(self, command):
         normalized = command.strip().lower()
@@ -560,46 +559,72 @@ class JarvisBridge:
             self._apply_command_control(action)
 
     def _remote_overlay_request(self, *, rotate=False):
-        """Start a short-lived companion session; LAN binding gets a direct confirmation."""
-        cert=os.getenv("JARVIS_TLS_CERT","").strip(); key=os.getenv("JARVIS_TLS_KEY","").strip()
-        allow_lan=False; bind_error=""
+        """Create a time-limited session for this PC, direct LAN TLS, or a private HTTPS relay."""
+        from PyQt6.QtWidgets import QMessageBox
+
+        warning = ""
         try:
-            from PyQt6.QtWidgets import QMessageBox
             if self.remote.running:
                 token = self.remote.rotate() if rotate else self.remote.token
-                allow_lan = self.remote.scheme == "https"
-            elif cert and key:
-                answer=QMessageBox.question(self.ui._win,"Enable JARVIS remote access",
-                    "Allow devices on your local network to pair over HTTPS for 10 minutes?\n\nKeep the pairing key private. The companion can view status, run its desktop controls, lock the PC and open allow-listed apps.",
-                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                allow_lan=answer==QMessageBox.StandardButton.Yes
+                base = self._remote_public_base or f"{self.remote.scheme}://127.0.0.1:{self.remote.port}/"
             else:
-                bind_error="LAN pairing needs trusted TLS files configured as JARVIS_TLS_CERT and JARVIS_TLS_KEY; this session is loopback-only."
-            if not self.remote.running:
-                token=self.remote.start(allow_lan=allow_lan,certfile=cert or None,keyfile=key or None)
+                settings = get_preferences()
+                requested = os.getenv("JARVIS_REMOTE_HTTPS_URL", "").strip() or settings.get("remote_https_url", "")
+                relay = relay_origin(requested)
+                cert = os.getenv("JARVIS_TLS_CERT", "").strip()
+                key = os.getenv("JARVIS_TLS_KEY", "").strip()
+                port = int(os.getenv("JARVIS_REMOTE_PORT", "8765"))
+                allow_lan = False
+                public = ""
+                if requested and not relay:
+                    warning = "The configured phone URL is invalid. Open Desktop & Branding to enter a private HTTPS origin."
+                if relay or cert and key:
+                    transport = relay or "local network over HTTPS"
+                    confirmation = QMessageBox.question(
+                        self.ui._win, "Enable JARVIS phone access",
+                        f"Open phone pairing for 10 minutes via {transport}?\n\n"
+                        "Paired devices can view status, show the dashboard, pause commands, lock the PC, and launch permitted apps.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+                    )
+                    approved = confirmation == QMessageBox.StandardButton.Yes
+                    if approved and relay:
+                        public = relay
+                    elif approved:
+                        import socket
+
+                        host = os.getenv("JARVIS_LAN_HOST", "").strip()
+                        if host and not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+                            raise ValueError("JARVIS_LAN_HOST must be a DNS name or IPv4 address.")
+                        if not host:
+                            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                                sock.connect(("192.0.2.1", 80))
+                                host = sock.getsockname()[0]
+                        public = f"https://{host}:{port}/"
+                        allow_lan = True
+                if not public and not warning:
+                    warning = ("This session is available on this PC. In Desktop & Branding, set a private HTTPS phone URL, "
+                               "or configure a trusted certificate for Wi-Fi pairing.")
+                try:
+                    options = {"port": port, "allow_lan": allow_lan, "certfile": cert or None, "keyfile": key or None}
+                    if public and not allow_lan:
+                        options["proxied"] = True
+                    token = self.remote.start(**options)
+                except (OSError, ValueError) as exc:
+                    if not allow_lan:
+                        raise
+                    public = ""
+                    warning = f"Direct HTTPS could not start ({type(exc).__name__}). Check the certificate or use a private relay."
+                    token = self.remote.start(port=port)
+                base = public or f"http://127.0.0.1:{self.remote.port}/"
+                self._remote_public_base = base
             if not token:
                 return None
-            if not allow_lan and not (cert and key):
-                bind_error="LAN pairing needs trusted TLS files configured as JARVIS_TLS_CERT and JARVIS_TLS_KEY; this session is loopback-only."
-            host="127.0.0.1"
-            if allow_lan:
-                configured = os.getenv("JARVIS_LAN_HOST", "").strip()
-                if configured:
-                    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", configured):
-                        raise ValueError("JARVIS_LAN_HOST must be a DNS name or IPv4 address.")
-                    host = configured
-                else:
-                    import socket
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                        sock.connect(("192.0.2.1", 80))
-                        host = sock.getsockname()[0]
-            base=f"{self.remote.scheme}://{host}:{self.remote.port}/"
-            auto=base+"#pair="+urllib.parse.quote(token)
-            if bind_error: self.ui.write_log("REMOTE: "+bind_error)
-            return (base,token,auto,base,bind_error,self.remote.token_expires_at)
+            auto = base + "#pair=" + urllib.parse.quote(token)
+            if warning:
+                self.ui.write_log("REMOTE: " + warning)
+            return base, token, auto, base, warning, self.remote.token_expires_at
         except Exception as exc:
-            self.ui.write_log("REMOTE: Could not start companion session — "+str(exc))
+            self.ui.write_log("REMOTE: Could not start the companion (" + type(exc).__name__ + ").")
             return None
 
     def _context(self, query="", conversation=None):
@@ -1125,9 +1150,11 @@ def main():
     bridge = JarvisBridge(ui)
     preferences = ui._win._dashboard.preferences
     if preferences.startup_voice and not ui.muted:
-        hour = dt.datetime.now().hour
-        greeting = 'Good morning' if hour < 12 else 'Good afternoon' if hour < 18 else 'Good evening'
-        bridge._voice.speak(f'{greeting}, {preferences.address}. JARVIS is ready for local commands.')
+        from memory.config_manager import get_provider_config
+
+        bridge._voice.speak(local_greeting(preferences.address) + " JARVIS is ready.",
+                            selection=("system-tts", get_provider_config("system-tts")))
+    bridge._apply_desktop_preferences()
     if preferences.startup_sound:
         threading.Thread(target=bridge._voice.startup_chime, daemon=True, name='JarvisStartupSound').start()
     from system_tray import install_system_tray

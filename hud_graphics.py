@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QFrame, QWidget
 
 INK = "#02060D"
 TEXT = "#F0F8FF"
-SOFT = "#8BB8CE"
+SOFT = "#B7D3E3"
 CYAN = "#00E5FF"
 LINE = "#1b6078"
 RED = "#FF304F"
@@ -27,7 +27,7 @@ STATE_COLOURS = {
     "READY": CYAN, "LISTENING": "#48eaff", "THINKING": "#a291ff",
     "PROCESSING": "#a291ff", "SPEAKING": "#50f3cb", "PAUSED": "#ffbc63",
     "MUTED": "#FF7184", "ERROR": RED, "INITIALISING": CYAN,
-    "EXECUTING": "#009DFF", "OFFLINE": "#64899F",
+    "EXECUTING": "#009DFF", "OFFLINE": "#A5C6D8", "RECONNECTING": "#FFC75F",
 }
 STATE_TEXT = {
     "READY": "Ready for a command", "LISTENING": "Listening…",
@@ -35,6 +35,7 @@ STATE_TEXT = {
     "SPEAKING": "Speaking…", "PAUSED": "Commands paused", "MUTED": "Microphone muted",
     "ERROR": "Action failed", "INITIALISING": "Starting up…",
     "EXECUTING": "Executing command…", "OFFLINE": "Offline · local controls ready",
+    "RECONNECTING": "Microphone reconnecting…",
 }
 
 

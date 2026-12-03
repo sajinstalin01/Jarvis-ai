@@ -21,7 +21,7 @@ from hud_graphics import (
 )
 from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
 from hud_preferences import HudPreferences, HudSettings
-from hud_services import check_connections, fetch_weather, provider_details
+from hud_services import check_connections, fetch_weather, local_greeting, provider_details
 
 
 _NAV = (
@@ -45,7 +45,7 @@ def button(text, symbol, callback, *, tone="standard", compact=False):
     widget = QPushButton(text.replace('&', '&&'))
     widget.setProperty("hudTone", tone)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
-    widget.setFont(font(9, tone in {"nav", "accent"}))
+    widget.setFont(font(9.5, tone in {"nav", "accent"}))
     widget.setIcon(icon(symbol, RED if tone == "danger" else "#9ae4fa"))
     widget.setIconSize(QSize(17, 17))
     widget.setMinimumHeight(31 if compact else 35)
@@ -439,7 +439,8 @@ class CommandDashboard(QWidget):
         voice_box.addWidget(self._engine)
         row = QHBoxLayout()
         row.addWidget(button("Voice settings", "pulse", self.window_owner._open_providers, compact=True))
-        self._voice_chat = button("Start chat", "chat", self._chat_toggle, tone="accent", compact=True)
+        self._voice_chat = button("Always-on mic", "mic", self._chat_toggle, tone="accent", compact=True)
+        self._voice_chat.setToolTip("Keep listening for commands. Your speech recognition engine processes detected phrases.")
         row.addWidget(self._voice_chat)
         voice_box.addLayout(row)
         right_col.addWidget(voice)
@@ -673,7 +674,7 @@ class CommandDashboard(QWidget):
                          ("Font collections", "pulse", win._open_font_collection)),
             "voice": (
                 ("Listen once", "mic", self._capture), ("Audio devices", "settings", win._open_audio_devices),
-                ("Engine & voice", "pulse", win._open_providers), ("Voice chat", "chat", self._chat_toggle),
+                ("Engine & voice", "pulse", win._open_providers), ("Always-on mic settings", "mic", win._open_desktop_preferences),
                 ("Wake word controls", "mic", lambda: self._show_controls()),
                 ("Desktop preferences", "settings", win._open_desktop_preferences),
             ),
@@ -819,12 +820,10 @@ class CommandDashboard(QWidget):
         self._engine.setText(name)
         callback = self.window_owner.voice_chat_enabled
         active = bool(callback and callback())
-        self._voice_chat.setText("Stop chat" if active else "Start chat")
+        self._voice_chat.setText("Always-on mic: On" if active else "Always-on mic: Off")
 
     def refresh(self):
-        now = datetime.now()
-        greeting = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening"
-        self._greeting.setText(greeting + (", " + self.preferences.address if self.preferences.address else "") + ".")
+        self._greeting.setText(local_greeting(self.preferences.address))
         self._greeting_name.setText("I’m " + self.window_owner._assistant_name)
         self._show_providers(provider_details())
         self.refresh_weather()
@@ -1120,6 +1119,9 @@ class CommandDashboard(QWidget):
             self._hardware.setStyleSheet("color:#FFC107;background:transparent")
 
     def refresh_weather(self):
+        if not self.preferences.weather_enabled:
+            self._weather.setText("Weather off · HUD settings")
+            return
         city = self.preferences.city
         if not city:
             self._weather.setText("Weather unavailable · set a city")

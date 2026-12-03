@@ -33,7 +33,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont, QIcon,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient, QShortcut,
+    QPalette, QPen, QPixmap, QRadialGradient, QShortcut,
 )
 # Video playback for the HUD. Part of PyQt6, so it costs no new dependency —
 # but the multimedia plugins are a separate piece of the Qt install and can be
@@ -1417,7 +1417,7 @@ class CustomizeOverlay(QWidget):
 
         def _lbl(txt, fs=9, bold=False, color=C.PRI, align=Qt.AlignmentFlag.AlignCenter):
             w = QLabel(txt); w.setAlignment(align)
-            w.setFont(QFont("Courier New", fs,
+            w.setFont(QFont("Segoe UI", fs,
                             QFont.Weight.Bold if bold else QFont.Weight.Normal))
             w.setStyleSheet(f"color: {color}; background: transparent;")
             return w
@@ -3847,9 +3847,10 @@ class RemoteKeyOverlay(QWidget):
 
         self._update_qr(auto_login_url)
 
-        hint = ("Open this session on the JARVIS PC" if self._manual_url.startswith("http://127.0.0.1")
-                else "Scan the QR code in your device’s camera or browser")
-        lay.addWidget(_lbl(hint, 8, color=C.TEXT_DIM))
+        hint = ("This link opens on the JARVIS PC. Set up a private phone URL for other devices."
+                if self._manual_url.startswith("http://127.0.0.1")
+                else "Scan with your phone’s camera, then tap Pair this device.")
+        lay.addWidget(_lbl(hint, 9, color=C.TEXT))
 
         # THE ONE FAILURE THAT LOOKS LIKE THE SERVER BEING OFF.
         #
@@ -3889,12 +3890,12 @@ class RemoteKeyOverlay(QWidget):
         sep2.setStyleSheet(f"color: {C.BORDER}; margin: 1px 0;")
         lay.addWidget(sep2)
 
-        lay.addWidget(_lbl("Or enter manually:", 7, color=C.TEXT_DIM,
+        lay.addWidget(_lbl("Or enter manually:", 9, color=C.TEXT,
                            align=Qt.AlignmentFlag.AlignLeft))
 
         self._url_lbl = QLabel(self._manual_url)
-        self._url_lbl.setFont(QFont("Courier New", 8))
-        self._url_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._url_lbl.setFont(QFont("Segoe UI", 9))
+        self._url_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._url_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._url_lbl.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -3924,6 +3925,10 @@ class RemoteKeyOverlay(QWidget):
         lay.addWidget(self._device_lbl)
 
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
+        copy_link = QPushButton("COPY LINK")
+        copy_link.setToolTip("Copy the companion address. The pairing key stays separate.")
+        copy_link.clicked.connect(lambda: QApplication.clipboard().setText(self._manual_url))
+        btn_row.addWidget(copy_link)
         new_btn = QPushButton("ROTATE KEY")
         new_btn.setToolTip("Replace the pairing key and disconnect every browser in this session.")
         new_btn.setFixedHeight(32)
@@ -6280,7 +6285,7 @@ class MainWindow(QMainWindow):
             return
         enabled = bool(self.voice_chat_enabled and self.voice_chat_enabled())
         status = "MUTED" if enabled and self._muted else "ON" if enabled else "OFF"
-        self._voice_chat_btn.setText(f"🎙  VOICE CHAT: {status}")
+        self._voice_chat_btn.setText(f"🎙  ALWAYS-ON MIC: {status}")
         self._dashboard.refresh_voice()
 
     def _update_brief_btn(self, enabled: bool):
@@ -6455,6 +6460,9 @@ class MainWindow(QMainWindow):
         dialog = DesktopPreferencesDialog(self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.saved.connect(self._refresh_credits)
+        callback = getattr(self, "on_desktop_preferences", None)
+        if callback:
+            dialog.saved.connect(callback)
         dialog.open()
 
     def _on_providers_applied(self):
@@ -6630,7 +6638,7 @@ class MainWindow(QMainWindow):
         elif output == "SPEAKING":
             state = "SPEAKING"
         elif state in {"READY", "INITIALISING"}:
-            if capture in {"LISTENING", "PROCESSING"}:
+            if capture in {"LISTENING", "PROCESSING", "RECONNECTING"}:
                 state = capture
             elif output == "PROCESSING":
                 state = output
@@ -7001,9 +7009,29 @@ def apply_realistic_theme(ui_module, app, font_family: str = "Segoe UI") -> None
     try:
         app.setApplicationName("J.A.R.V.I.S.")
         app.setStyle("Fusion")
-        app.setFont(QFont(font_family or "Segoe UI", 9))
+        app.setFont(QFont(font_family or "Segoe UI", 10))
+        palette = QPalette()
+        colours = {
+            "Window": "#08131d", "WindowText": "#f0f8ff", "Base": "#07131f",
+            "AlternateBase": "#102738", "Text": "#f0f8ff", "Button": "#122839",
+            "ButtonText": "#eaf7ff", "PlaceholderText": "#a6c5d7", "Highlight": "#186381",
+            "HighlightedText": "#ffffff", "Link": "#80efff", "LinkVisited": "#b4adff",
+            "ToolTipBase": "#0a2434", "ToolTipText": "#f0f8ff",
+        }
+        for role, colour in colours.items():
+            palette.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
+        for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#94afbe"))
+        app.setPalette(palette)
         app.setStyleSheet("""
             QDialog { background: #08131d; color: #e0f4ff; }
+            QLineEdit, QPlainTextEdit, QListView, QComboBox, QSpinBox, QDoubleSpinBox {
+                color: #f0f8ff; background: #091b27; border: 1px solid #42738a;
+                selection-color: #ffffff; selection-background-color: #186381;
+            }
+            QLineEdit:focus, QPlainTextEdit:focus, QListView:focus, QComboBox:focus {
+                border-color: #80efff;
+            }
             QToolTip {
                 color: #e8f1f5;
                 background: #081c29;
@@ -7066,7 +7094,7 @@ def polish_window(window, font_family: str = "Segoe UI") -> None:
                     continue
                 current = widget.font()
                 point_size = current.pointSizeF()
-                size = max(8, min(32, int(round(point_size if point_size > 0 else 9))))
+                size = max(9, min(32, int(round(point_size if point_size > 0 else 10))))
                 replacement = QFont(family, size)
                 replacement.setWeight(current.weight())
                 replacement.setItalic(current.italic())

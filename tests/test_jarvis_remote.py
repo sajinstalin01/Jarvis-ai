@@ -4,7 +4,7 @@ import unittest
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
-from jarvis_remote import JarvisRemoteServer
+from jarvis_remote import JarvisRemoteServer, relay_origin
 
 
 class JarvisRemoteTests(unittest.TestCase):
@@ -41,6 +41,22 @@ class JarvisRemoteTests(unittest.TestCase):
     def test_requires_token(self):
         status, _ = self.request("/api/status")
         self.assertEqual(status, 401)
+
+    def test_phone_hud_assets_and_session_deadline(self):
+        with urlopen(self.base + "/", timeout=3) as response:
+            self.assertIn(b"Phone Companion", response.read())
+            self.assertIn("img-src 'self'", response.headers["Content-Security-Policy"])
+        with urlopen(self.base + "/hologram-globe.svg", timeout=3) as response:
+            self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
+        _, payload = self.request("/api/status", token=self.token)
+        self.assertGreater(payload["expires_at"], payload["server_time"])
+
+    def test_relay_config_only_accepts_clean_https_origin(self):
+        self.assertEqual(relay_origin("https://PC.example.ts.net:443/"), "https://pc.example.ts.net/")
+        for invalid in ("http://example.org", "https://name@example.org", "https://example.org/path",
+                        "https://example.org/?key=value", "https://example.org/#fragment"):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(relay_origin(invalid), "")
 
     def test_status_with_token(self):
         status, payload = self.request("/api/status", token=self.token)

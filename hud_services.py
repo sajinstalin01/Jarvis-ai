@@ -11,6 +11,13 @@ import psutil
 from core.api_key_manager import get_api_keys, probe_api_key
 
 
+def local_greeting(address="", now=None):
+    current = now if now is not None else datetime.now().astimezone()
+    hour = current.hour
+    greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
+    return greeting + (f", {address.strip()}" if address.strip() else "") + "."
+
+
 def optional(read):
     try:
         return read()

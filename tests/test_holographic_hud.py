@@ -1,4 +1,5 @@
 """Regression tests for new HUD data paths without live cloud or audio devices."""
+from datetime import datetime, timedelta, timezone
 from math import pi, sin
 from pathlib import Path
 from struct import pack
@@ -7,12 +8,18 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from hud_audio import analyze_pcm
-from hud_services import check_connections, fetch_weather
+from hud_services import check_connections, fetch_weather, local_greeting
 from jarvis_ai import ResponseCancelled, _collect_stream
 from jarvis_services import JarvisStore
 
 
 class HolographicHudTests(TestCase):
+    def test_startup_greeting_uses_local_clock(self):
+        zone = timezone(timedelta(hours=5, minutes=30))
+        for hour, expected in ((8, "morning"), (13, "afternoon"), (19, "evening")):
+            now = datetime(2026, 12, 4, hour, tzinfo=zone)
+            self.assertEqual(local_greeting("Sir", now), f"Good {expected}, Sir.")
+
     def test_live_spectrum_peaks_near_the_input_frequency(self):
         rate = 16000
         block = pack("<1600h", *(round(12500 * sin(2 * pi * 1030 * n / rate)) for n in range(1600)))

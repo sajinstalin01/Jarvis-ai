@@ -16,7 +16,7 @@ from core.audio_devices import WAKE_CHIME, measure_input, open_input, pcm_level,
 from core.studio_speech import render_studio
 from core.elevenlabs_speech import render_elevenlabs
 from hud_audio import analyze_pcm
-from memory.config_manager import get_input_device, get_output_device
+from memory.config_manager import get_input_device, get_output_device, get_state
 from providers.registry import selected as selected_provider
 
 try:
@@ -132,6 +132,8 @@ class VoiceController:
         self._state = threading.Condition()
         self._microphone_lock = threading.Lock()
         self._testing_microphone = False
+        self._calibration = None
+        self._capture_retry = 0
         self._mic_thread: threading.Thread | None = None
         self._pending_command: str | None = None
         self._capturing_command: str | None = None
@@ -201,15 +203,28 @@ class VoiceController:
             if self._closed.is_set():
                 return
             self._voice_chat = enabled
+            self._capture_retry = 0
             if enabled:
                 self._start_microphone_worker()
             elif self._capturing_command == "chat":
                 self._cancel_capture.set()
+            if not enabled and self._activity_states.get("input") == "RECONNECTING":
+                self._activity("input", "READY")
             self._state.notify_all()
 
     def voice_chat_enabled(self) -> bool:
         with self._state:
             return self._voice_chat
+
+    def remote_status(self):
+        with self._state:
+            return {
+                "mic_muted": self._muted,
+                "always_listening": self._voice_chat,
+                "voice_state": "Muted" if self._muted else "Speaking" if self._speaking else
+                               "Listening" if self._activity_states.get("input") == "LISTENING" else
+                               "Transcribing" if self._activity_states.get("input") == "PROCESSING" else "Ready",
+            }
 
     def set_muted(self, muted: bool) -> None:
         with self._state:
@@ -288,7 +303,11 @@ class VoiceController:
 
     def _frame(self, channel, pcm, rate, channels):
         if self._on_frame:
-            self._on_frame(channel, analyze_pcm(pcm, rate, channels))
+            try:
+                frame = analyze_pcm(pcm, rate, channels)
+            except (ImportError, AttributeError, ValueError, RuntimeError):
+                frame = None
+            self._on_frame(channel, frame)
 
     def _activity(self, channel: str, state: str) -> None:
         if self._on_activity and self._activity_states.get(channel) != state:
@@ -312,9 +331,12 @@ class VoiceController:
                 try:
                     self._capture_command(mode=command)
                 finally:
-                    self._activity("input", "READY")
                     with self._state:
                         self._capturing_command = None
+                        retrying = command == "chat" and self._capture_retry and self._voice_chat and not self._closed.is_set()
+                        self._activity("input", "RECONNECTING" if retrying else "READY")
+                        if retrying:
+                            self._state.wait(timeout=self._capture_retry)
                 continue
             try:
                 if wake_model is None:
@@ -383,7 +405,10 @@ class VoiceController:
                 sensitivity = get_mic_sensitivity()
             except Exception:
                 sensitivity = "normal"
-            recognizer.energy_threshold = {"low": 350, "normal": 220, "high": 120}.get(sensitivity, 220)
+            thresholds = {"low": 350, "normal": 220, "high": 120}
+            revision = (self._device_revision, sensitivity)
+            calibrated = self._calibration and self._calibration[0] == revision
+            recognizer.energy_threshold = self._calibration[1] if calibrated else thresholds.get(sensitivity, 220)
             recognizer.dynamic_energy_threshold = True
             recognizer.pause_threshold = 0.7
             recognizer.non_speaking_duration = 0.4
@@ -398,17 +423,19 @@ class VoiceController:
                 )
                 self._activity("input", "LISTENING")
                 try:
-                    if mode == "manual":
+                    if mode in {"manual", "chat"} and not calibrated:
                         self._status("Calibrating the microphone. Wait for the prompt…")
-                        recognizer.adjust_for_ambient_noise(source, duration=0.4)
+                        recognizer.adjust_for_ambient_noise(source, duration=0.3)
+                        self._calibration = (revision, recognizer.energy_threshold)
+                    if mode == "manual":
                         self._status("Speak now.")
                     elif mode == "wake":
                         self._status("Hey Jarvis detected. Say your command now.")
                     elif mode == "confirmation":
                         self._status("Say ‘confirm command’ or ‘cancel command’.")
-                    else:
-                        self._status("Voice Chat is listening…")
-                    audio = recognizer.listen(source, timeout=8, phrase_time_limit=15)
+                    audio = recognizer.listen(source, timeout=20 if mode == "chat" else 8, phrase_time_limit=15)
+                    if mode in {"manual", "chat"}:
+                        self._calibration = (revision, recognizer.energy_threshold)
                 finally:
                     source.stream = original_stream
                     if self._on_level:
@@ -437,7 +464,9 @@ class VoiceController:
                     raise RuntimeError("Offline voice needs faster-whisper. Install it and set JARVIS_STT_PROVIDER=whisper.") from exc
             else:
                 self._status("Recognizing speech…")
-                text = recognizer.recognize_google(audio)
+                language = str(get_state().get("stt_language") or "en-US")
+                text = recognizer.recognize_google(audio, language=language)
+            self._capture_retry = 0
             with self._state:
                 if self._cancel_capture.is_set():
                     return
@@ -456,15 +485,19 @@ class VoiceController:
         except Exception as exc:
             self.finish_review()
             if not self._cancel_capture.is_set():
-                if mode == "chat":
-                    # An idle turn keeps the session open. Device and provider errors stop the loop.
-                    if isinstance(exc, getattr(sr, "WaitTimeoutError", ())):
-                        return
-                    if isinstance(exc, getattr(sr, "UnknownValueError", ())):
-                        self._status("No speech was recognized. Listening again.")
-                        return
-                    self.set_voice_chat(False)
-                    self._status(f"Voice Chat stopped: {type(exc).__name__}: {exc}")
+                if isinstance(exc, getattr(sr, "WaitTimeoutError", ())):
+                    self._capture_retry = 0
+                    if mode != "chat":
+                        self._status("No speech detected. Check Audio Devices or try speaking closer to the microphone.")
+                elif isinstance(exc, getattr(sr, "UnknownValueError", ())):
+                    self._capture_retry = 0
+                    if mode != "chat":
+                        self._status("Speech was unclear. Try again or select your microphone language in Engine & Voice.")
+                elif mode == "chat":
+                    delay = min(15, self._capture_retry * 2 or 1)
+                    if delay != self._capture_retry:
+                        self._status(f"Always-on mic will reconnect in {delay}s ({type(exc).__name__}).")
+                    self._capture_retry = delay
                 else:
                     self._status(f"Microphone/voice error: {type(exc).__name__}: {exc}")
 
@@ -543,7 +576,8 @@ class VoiceController:
         except Exception as exc:
             if self._speech_cancelled(generation):
                 return True
-            self._status(f"Studio voice unavailable ({type(exc).__name__}). Using the system voice.")
+            detail = str(exc)[:190] if renderer is None and type(exc) in (RuntimeError, ValueError) else type(exc).__name__
+            self._status(f"Studio voice unavailable ({detail}). Using the system voice.")
             return False
         finally:
             if self._on_frame:

@@ -187,7 +187,8 @@ class EngineSettingsDialog(QDialog):
 
     def __init__(self, parent, preview=None):
         super().__init__(parent)
-        from memory.config_manager import get_provider_config
+        from memory.config_manager import get_provider_config, get_state
+        from core.studio_speech import DEFAULT_MODEL, VOICE_MODELS
         from providers.registry import VOICES, discover, selected
 
         self.setWindowTitle("Engine & Voice")
@@ -221,6 +222,16 @@ class EngineSettingsDialog(QDialog):
         self._voice.addItems(VOICES)
         self._voice.setCurrentText(get_provider_config("studio-tts").get("voice_id", VOICES[0]))
         form.addRow("Studio voice", self._voice)
+        self._studio_model = QComboBox()
+        self._studio_model.setEditable(True)
+        self._studio_model.addItems(VOICE_MODELS)
+        self._studio_model.setCurrentText(get_provider_config("studio-tts").get("model") or DEFAULT_MODEL)
+        form.addRow("Gemini speech model", self._studio_model)
+        self._recognition_language = QComboBox()
+        self._recognition_language.setEditable(True)
+        self._recognition_language.addItems(("en-US", "en-IN", "en-GB", "hi-IN", "ml-IN", "ta-IN", "te-IN", "es-ES"))
+        self._recognition_language.setCurrentText(get_state().get("stt_language") or "en-US")
+        form.addRow("Google recognition language", self._recognition_language)
         system = get_provider_config("system-tts")
         eleven = get_provider_config("elevenlabs-tts")
         self._system_voice = QComboBox()
@@ -273,6 +284,7 @@ class EngineSettingsDialog(QDialog):
     def _update_speech_hint(self):
         studio = self._selectors["tts"].currentData() == "studio-tts"
         self._voice.setEnabled(studio)
+        self._studio_model.setEnabled(studio)
         message = ("Studio voice sends reply text to Gemini and uses your configured Gemini API key."
                    if studio else "The system voice uses your operating system’s default speakers.")
         self._speech_hint.setText(message)
@@ -292,20 +304,30 @@ class EngineSettingsDialog(QDialog):
                 "elevenlabs-tts": {"voice_id": self._eleven_voice.text().strip(), "model": self._eleven_model.text().strip()}}
 
     def _studio_config(self):
-        return {**self._get_settings("studio-tts"), "voice_id": self._voice.currentText()}
+        return {**self._get_settings("studio-tts"), "voice_id": self._voice.currentText(),
+                "model": self._studio_model.currentText().strip()}
 
     def _play_preview(self):
         selected = self._selectors["tts"].currentData() or "system-tts"
         self._preview(selected, self._engine_configs().get(selected, {}))
 
     def _save(self):
+        import re
         from memory.config_manager import save_provider_selection
 
         pipeline = {kind: widget.currentData() for kind, widget in self._selectors.items()}
+        language = self._recognition_language.currentText().strip() or "en-US"
+        if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", language):
+            self._speech_hint.setText("Enter a language code such as en-IN, en-GB, or ml-IN.")
+            return
         changes = self._engine_configs()
         if pipeline["llm"]:
             changes[pipeline["llm"]] = {"model": self._model.text().strip(), "enabled": self._llm_enabled.isChecked()}
-        save_provider_selection(pipeline, changes)
+        try:
+            save_provider_selection(pipeline, changes, stt_language=language)
+        except OSError:
+            self._speech_hint.setText("Could not save the audio settings. Check the configuration folder permissions.")
+            return
         self.saved.emit()
         self.accept()
 

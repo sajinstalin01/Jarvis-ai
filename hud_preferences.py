@@ -39,13 +39,14 @@ class HudPreferences:
     font_size: int = 10
     reduce_motion: bool = False
     startup: bool = True
-    startup_voice: bool = False
+    startup_voice: bool = True
     startup_sound: bool = False
     helmet: bool = True
     earth: bool = True
     clock_24h: bool = False
     address: str = "Sir"
     city: str = ""
+    weather_enabled: bool = False
     style: str = "Polished and concise"
     hidden: tuple = ()
     shortcuts: tuple = ()
@@ -87,6 +88,8 @@ class HudPreferences:
             elif type(value) is not type(default):
                 value = default
             values[key] = value
+        if "weather_enabled" not in data:
+            values["weather_enabled"] = bool(values["city"])
         for key, choices in (("theme", THEMES), ("quality", QUALITY)):
             if values[key] not in choices:
                 values[key] = getattr(base, key)
@@ -160,7 +163,7 @@ class HudSettings(QDialog):
             ("reduce_motion", "Reduced motion"), ("startup", "Show startup sequence"),
             ("startup_voice", "Speak a startup greeting"), ("startup_sound", "Play the startup chime"),
             ("helmet", "Show the holographic helmet"), ("earth", "Show the Earth horizon"),
-            ("clock_24h", "Use a 24-hour clock"),
+            ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show weather for the configured city"),
         ):
             field = QCheckBox(title)
             field.setChecked(getattr(current, key))

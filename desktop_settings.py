@@ -4,6 +4,8 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
+from jarvis_remote import relay_origin
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -31,6 +33,13 @@ class DesktopPreferencesDialog(QDialog):
         settings = get_state()
         self.setWindowTitle("Desktop & Branding")
         form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self._always = QCheckBox("Always-on microphone while JARVIS is running")
+        self._always.setChecked(bool(settings.get("always_listen")))
+        form.addRow(self._always)
+        mic_hint = QLabel("Detected phrases go to your selected recognizer. Mute pauses listening.")
+        mic_hint.setWordWrap(True)
+        form.addRow(mic_hint)
         self._wake = QCheckBox("Listen for the wake word at Windows sign-in")
         self._wake.setChecked(bool(settings.get("wake_at_sign_in")))
         form.addRow(self._wake)
@@ -41,6 +50,12 @@ class DesktopPreferencesDialog(QDialog):
         self._instagram = QLineEdit(settings.get("instagram_url") or "")
         self._instagram.setPlaceholderText("https://www.instagram.com/your-profile/")
         form.addRow("Instagram credit link", self._instagram)
+        self._relay = QLineEdit(settings.get("remote_https_url") or "")
+        self._relay.setPlaceholderText("https://your-pc.example.ts.net/")
+        form.addRow("Private phone access URL", self._relay)
+        relay_help = QLabel("Optional HTTPS origin for a private relay such as Tailscale Serve.")
+        relay_help.setWordWrap(True)
+        form.addRow(relay_help)
         self._error = QLabel()
         self._error.setWordWrap(True)
         form.addRow(self._error)
@@ -57,8 +72,13 @@ class DesktopPreferencesDialog(QDialog):
         if typed and not link:
             self._error.setText("Use an https://www.instagram.com link, or leave the field blank.")
             return
+        relay = relay_origin(self._relay.text())
+        if self._relay.text().strip() and not relay:
+            self._error.setText("Enter a private HTTPS origin with no login, path, or query string.")
+            return
         try:
-            save_all(instagram_url=link, wake_at_sign_in=self._wake.isChecked(), hands_free=self._hands_free.isChecked())
+            save_all(instagram_url=link, wake_at_sign_in=self._wake.isChecked(), hands_free=self._hands_free.isChecked(),
+                     always_listen=self._always.isChecked(), remote_https_url=relay)
         except OSError:
             self._error.setText("Could not save desktop preferences.")
             return

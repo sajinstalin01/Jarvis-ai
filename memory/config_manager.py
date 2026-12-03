@@ -17,7 +17,8 @@ AVAILABLE_VOICES = ["Kore", "Aoede", "Charon", "Fenrir", "Leda", "Orus", "Puck",
 _DEFAULT = {
     "hud_style": "core", "brief_enabled": False, "briefing_time": "08:00",
     "briefing_speak": False, "calendar_files": [], "voice": DEFAULT_VOICE,
-    "wake_at_sign_in": False, "hands_free": False, "instagram_url": "https://www.instagram.com/",
+    "wake_at_sign_in": False, "always_listen": False, "stt_language": "en-US",
+    "remote_https_url": "", "hands_free": False, "instagram_url": "https://www.instagram.com/",
     "input_device": "", "output_device": "", "wake_word_enabled": False,
     "push_to_talk_enabled": False, "mic_sensitivity": "normal", "plugins": {}, "plugin_config": {},
     "providers": {}, "pipeline": {"stt": "", "llm": "", "tts": ""},
@@ -98,13 +99,13 @@ def save_providers(mode="auto", pipeline=None, sidecar_first=False, sidecar_prov
     data = _read(); data.update(provider_mode=mode, pipeline=dict(pipeline or {}), sidecar_first=bool(sidecar_first), sidecar_provider=sidecar_provider, providers=dict(providers or {})); data.update(kwargs); save_all(data)
 def save_provider_config(provider_id, values):
     data = _read(); data.setdefault("providers", {})[str(provider_id)] = dict(values); save_all(data)
-def save_provider_selection(pipeline, changes):
+def save_provider_selection(pipeline, changes, **preferences):
     with _LOCK:
         data = _read()
         providers = data.setdefault("providers", {})
         for provider_id, values in changes.items():
             providers.setdefault(provider_id, {}).update(values)
-        save_all(data, pipeline=dict(pipeline))
+        save_all(data, pipeline=dict(pipeline), **preferences)
 def save_ns(namespace, values): save_plugin_config(namespace, values)
 def get_desktop_dir(): return str(Path.home() / "Desktop")
 def get_gpu(): return -1

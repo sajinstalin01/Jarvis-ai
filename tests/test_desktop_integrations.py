@@ -32,13 +32,12 @@ class DesktopIntegrationTests(unittest.TestCase):
             playback.assert_called_once()
 
     def test_studio_request_uses_existing_key_and_extracts_wav(self):
-        payload = {"steps": [{"type": "model_output", "content": [
-            {"type": "audio", "data": base64.b64encode(b"wave-data").decode()},
-        ]}]}
+        cue = WAKE_CHIME.read_bytes()
+        payload = {"output_audio": {"data": base64.b64encode(cue).decode(), "mime_type": "audio/wav"}}
         with patch("core.api_key_manager.get_api_keys", return_value=["fake-key"]), patch(
             "core.studio_speech.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())
         ) as request:
-            self.assertEqual(render_studio("Ready.", {"voice_id": "Charon"}), b"wave-data")
+            self.assertEqual(render_studio("Ready.", {"voice_id": "Charon"}), cue)
         sent = request.call_args.args[0]
         self.assertEqual(sent.get_header("X-goog-api-key"), "fake-key")
         config = json.loads(sent.data)
@@ -48,12 +47,30 @@ class DesktopIntegrationTests(unittest.TestCase):
     def test_studio_retries_the_next_configured_key(self):
         failure = HTTPError("https://generativelanguage.googleapis.com/", 400, "Bad Request", {},
                             io.BytesIO(b'{"error":{"reason":"API_KEY_INVALID"}}'))
-        response = io.BytesIO(b'{"steps":[{"type":"model_output","content":[{"type":"audio","data":"d2F2"}]}]}')
+        pcm = b"\x01\x02" * 8
+        response = io.BytesIO(json.dumps({"steps": [{"type": "model_output", "content": [
+            {"type": "audio", "data": base64.b64encode(pcm).decode(), "mime_type": "audio/L16;rate=24000"}
+        ]}]}).encode())
         with patch("core.api_key_manager.get_api_keys", return_value=["old-key", "backup-key"]), patch(
             "core.studio_speech.urlopen", side_effect=[failure, response]
         ) as request:
-            self.assertEqual(render_studio("Ready.", {}), b"wav")
+            with wave.open(io.BytesIO(render_studio("Ready.", {})), "rb") as result:
+                self.assertEqual(result.getframerate(), 24000)
+                self.assertEqual(result.readframes(result.getnframes()), pcm)
         self.assertEqual(request.call_args.args[0].get_header("X-goog-api-key"), "backup-key")
+
+    def test_studio_falls_back_from_retired_model_and_uses_legacy_generate_content(self):
+        old_model = HTTPError("https://generativelanguage.googleapis.com/", 404, "Not Found", {},
+                              io.BytesIO(b'{"error":{"message":"Model not found"}}'))
+        audio = base64.b64encode(WAKE_CHIME.read_bytes()).decode()
+        response = io.BytesIO(json.dumps({"output_audio": {"data": audio}}).encode())
+        with patch("core.api_key_manager.get_api_keys", return_value=["configured-key"]), patch(
+            "core.studio_speech.urlopen", side_effect=[old_model, response]
+        ) as request:
+            self.assertEqual(render_studio("Ready.", {"model": "gemini-2.5-flash-preview-tts"}), WAKE_CHIME.read_bytes())
+        first, second = [call.args[0] for call in request.call_args_list]
+        self.assertIn(":generateContent", first.full_url)
+        self.assertIn("/interactions", second.full_url)
 
     def test_provider_selection_round_trip_and_background_adapter(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

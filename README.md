@@ -87,7 +87,7 @@ JARVIS has a local permission manager for supported desktop actions. Run `permis
 ## Voice and AI setup
 The Windows setup installs PyAudio for the microphone and Studio playback. On Linux or macOS, install PortAudio through your system package manager, then run `python -m pip install PyAudio` in the JARVIS environment.
 
-Open **Controls → Engine & Providers** to choose Google or local Whisper transcription, the first chat provider, and system or Studio speech. Groq with Gemini fallback is the default chat order. For **Studio voice**, add a Gemini key to your local `.env`, choose a voice such as Orus or Charon, and click **Preview voice**. The Studio option sends reply text to Gemini for synthesis. Playback uses the selected speakers and falls back to the system voice if Studio is unavailable. System speech uses your operating system’s default speakers.
+Open **Voice Mode → Engine & Voice** to choose your microphone language and transcription service, the first chat provider, and the speech engine. For **Gemini Studio voice**, add a Gemini key in **API Management**, choose a speech model and voice, then click **Preview voice**. Playback uses the selected speaker and falls back to the system voice if Studio fails. System speech uses the operating system’s default output.
 
 Open **Audio Devices** to select a microphone or Studio speaker, test input levels, and play the bundled wake chime. On Windows, the speaker volume control uses the available audio endpoint. The JARVIS icon and wake chime are in `assets/`.
 
@@ -95,7 +95,7 @@ Open **Audio Devices** to select a microphone or Studio speaker, test input leve
 
 1. Install the microphone dependency in the environment you use to run JARVIS with `python -m pip install PyAudio`.
 2. Open **Controls** (the 🎛 button on the HUD) and select **Wake Word: Download**. After the one-time setup, select **Wake Word: Off** to turn detection on for this session.
-3. Say **“Hey Jarvis”**. When the voice log asks for your command, say **“What time is it?”** and approve the transcript.
+3. Say **“Hey Jarvis”**. When the voice log asks for your command, say **“What time is it?”** JARVIS sends the recognized command directly to its dispatcher.
 
 **Pause Wake Word** and **Resume Wake Word** control wake detection separately from push-to-talk. **Microphone Muted** pauses both. The wake model runs locally. After activation, your command audio goes to Google by default. Set `JARVIS_STT_PROVIDER=whisper` and install `faster-whisper` to transcribe commands locally after its model download. AI questions still use your configured AI provider.
 
@@ -113,15 +113,16 @@ On desktops with a system tray, right-click the JARVIS icon for **Show/Hide JARV
 
 ## Remote control (opt-in)
 
-Open **Controls → Remote Access** and scan the QR code or enter the pairing key in the companion page. The browser companion works on phones, tablets, and computers that can reach the JARVIS host. The default session is accessible only on the host PC. For other devices on your local network, set trusted certificate and key paths in `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY`, then approve LAN access on the desktop. Set `JARVIS_LAN_HOST` if a DNS name on your certificate should be used in the QR URL.
+Open **Controls → Remote Access** and scan the QR code or enter the pairing key in the companion page. For phones, choose a private HTTPS relay or direct HTTPS on Wi-Fi. The setup guide explains both paths. [Phone companion setup](docs/HOLOGRAPHIC_HUD.md#phone-companion-setup)
 
 The companion can show system status, open the dashboard or briefing, manage JARVIS mute and stop/pause/resume controls, lock the PC, and launch allow-listed apps. Pairing lasts ten minutes. Each browser receives its own session credential. The desktop pairing panel shows counts and recent device labels, platform and address. Type `remote devices` for the full list. **Rotate Key** disconnects paired browsers and replaces the pairing key. **Stop Session** ends remote access.
 
 ## Desktop, memory and voice controls
 
 - **Audio Devices** lists current microphone and speaker endpoints. Select the microphone you intend to use and click **TEST**. JARVIS negotiates a supported sample rate, converts stereo microphones to mono, and releases wake listening while the test uses the device. Use **Refresh devices** after plugging in a new device. With push-to-talk, wait for the “Speak now” status after calibration.
-- **Desktop & Branding** lets you edit the Instagram link beside **By Rolex_key**, enable spoken confirmations, and opt into listening for the wake word at Windows sign-in. To use sign-in wake listening, enable **Auto-start** and download the wake model first.
-- **Hands-free controls** keep the app’s permission checks. Common read-only requests can run directly when hands-free mode is enabled. For other requests, review the recognized command and say `confirm command` or `cancel command`. The app prepares messaging drafts for review in the messaging app.
+- **Desktop & Branding** lets you enable the always-on microphone, edit the Instagram link, and configure a private phone URL. To detect the wake word at Windows sign-in, enable **Auto-start** and download the wake model first.
+- **Hands-free controls** send recognized commands directly to the existing dispatcher. When an action requires approval, JARVIS can accept `confirm command` or `cancel command` if spoken confirmations are enabled.
+- **Startup greeting and weather** are separately controlled in **HUD appearance**. The greeting follows the PC’s local time zone. Weather uses a city you provide. [Optional weather setup](docs/HOLOGRAPHIC_HUD.md#optional-weather)
 - **Pause and stop** work from the dashboard, tray, or authenticated companion. Use `pause` and `resume` for commands and speech, `pause speech` and `resume speech` for playback alone, or `stop` to drop pending replies, local drafts awaiting confirmation, scheduled typing, and speech. Inside the dashboard, F8 stops and F9 toggles pause. System speech restarts the interrupted utterance on resume. Operations already completed in other apps stay with those apps.
 - **Memory Brain** searches and pages through the same SQLite memories used by `remember`. Storage grows with available disk space. Only a small, relevant selection goes into AI chat prompts.
 - **API Management** allows separate Groq and Gemini key pools. Keys are masked in the panel, and the health check reports their status.

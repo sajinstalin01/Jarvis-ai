@@ -178,6 +178,15 @@ class WakeListeningTests(unittest.TestCase):
         self.check_events(("command", "open"), ("command", "close"))
         self.controller.set_voice_chat(False)
 
+    def test_always_listening_retries_temporary_recognition_failure(self):
+        self.recognizer.recognize_google.side_effect = [OSError("Temporary service outage"), "time"]
+        with patch("voice_control.get_state", return_value={"stt_language": "en-IN"}):
+            self.controller.set_voice_chat(True)
+            self.assertEqual(self.results.get(timeout=4), "time")
+            self.assertTrue(self.controller.voice_chat_enabled())
+            self.assertEqual(self.recognizer.recognize_google.call_args.kwargs["language"], "en-IN")
+            self.controller.set_voice_chat(False)
+
     def test_push_to_talk_can_interrupt_studio_preparation(self):
         preparing = threading.Event()
         release = threading.Event()

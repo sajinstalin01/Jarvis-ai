@@ -2,38 +2,79 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RolexSir · JARVIS Companion</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#02060d">
+  <title>JARVIS AI · Phone Companion</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <div class="sky" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="JARVIS AI companion home">
+      <span class="mark" aria-hidden="true"></span>
+      <span><strong>JARVIS AI</strong><small>Phone Companion</small></span>
+    </a>
+    <div class="connection" id="connection" data-state="idle" role="status"><i></i><span id="connection-label">Awaiting pairing</span></div>
+  </header>
   <main>
-    <h1>JARVIS Companion</h1>
-    <section id="login" aria-label="Pair a device">
-      <label for="key">Pairing key</label><input id="key" type="password" autocomplete="off">
-      <label for="name">Device name (optional)</label><input id="name" maxlength="60" autocomplete="off">
-      <button id="pair">Pair device</button>
-    </section>
-    <section id="panel" aria-label="Desktop controls" hidden>
-      <div id="devices" role="status"></div>
-      <div class="controls">
-        <button id="status">Refresh status</button>
-        <button data-command="dashboard">Show dashboard</button>
-        <button data-command="briefing">Open briefing</button>
-        <button data-command="pause">Pause commands</button>
-        <button data-command="resume">Resume commands</button>
-        <button data-command="stop">Stop current work</button>
-        <button data-command="mute assistant">Mute assistant</button>
-        <button data-command="unmute assistant">Unmute assistant</button>
-        <button id="lock">Lock PC</button>
+    <section class="core" aria-label="Desktop session">
+      <div class="reactor" aria-hidden="true">
+        <div class="ring ring-outer"></div><div class="ring ring-red"></div>
+        <div class="ring ring-inner"></div><div class="reactor-center"></div>
       </div>
-      <label for="app">Installed app name</label><input id="app" maxlength="80">
-      <button id="launch">Launch app</button>
-      <button id="disconnect">Disconnect this device</button>
+      <h1 id="hero-title">Pair your phone</h1>
+      <p id="hero-subtitle">Scan the QR code on the desktop or enter its pairing key below.</p>
+      <p id="countdown" class="session" hidden></p>
     </section>
-    <pre id="output" aria-live="polite">Enter the pairing key shown on your desktop.</pre>
-    <footer>By Rolex_key</footer>
+
+    <section class="glass pair" id="login" aria-labelledby="pair-heading">
+      <h2 id="pair-heading">Secure pairing</h2>
+      <form id="pair-form">
+        <label for="key">Pairing key</label>
+        <input id="key" type="password" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <label for="name">Device name <span>optional</span></label>
+        <input id="name" maxlength="60" autocomplete="off" placeholder="e.g. My phone">
+        <button type="submit" class="primary" id="pair">Pair this device</button>
+      </form>
+    </section>
+
+    <div id="panel" class="dashboard" hidden>
+      <section class="glass metrics" aria-labelledby="metrics-heading">
+        <div class="section-title"><h2 id="metrics-heading">System Monitor</h2><button id="status" type="button">Refresh</button></div>
+        <div class="readings">
+          <div><span>CPU</span><strong id="cpu">—</strong><progress id="cpu-meter" max="100" aria-label="CPU usage"></progress></div>
+          <div><span>RAM</span><strong id="ram">—</strong><progress id="ram-meter" max="100" aria-label="Memory usage"></progress></div>
+          <div><span>Disk</span><strong id="disk">—</strong><progress id="disk-meter" max="100" aria-label="Disk usage"></progress></div>
+        </div>
+        <p id="devices" class="secondary">Waiting for desktop status</p>
+        <p id="voice" class="secondary"></p>
+      </section>
+
+      <section class="glass" aria-labelledby="actions-heading">
+        <h2 id="actions-heading">Quick Actions</h2>
+        <div class="controls">
+          <button type="button" data-command="dashboard">Dashboard</button>
+          <button type="button" data-command="briefing">Briefing</button>
+          <button type="button" id="pause" data-command="pause">Pause commands</button>
+          <button type="button" id="mute" data-command="mute assistant">Mute mic</button>
+          <button type="button" data-command="stop">Stop current work</button>
+          <button type="button" id="lock" class="danger">Lock PC</button>
+        </div>
+      </section>
+
+      <section class="glass launch" aria-labelledby="launch-heading">
+        <h2 id="launch-heading">App Launcher</h2>
+        <form id="launch-form">
+          <label for="app">Installed application</label>
+          <div class="launch-row"><input id="app" maxlength="80" placeholder="e.g. Notepad" required><button type="submit">Open app</button></div>
+        </form>
+      </section>
+    </div>
+
+    <div id="output" role="status" aria-live="polite"></div>
+    <button id="disconnect" type="button" class="quiet" hidden>Disconnect this device</button>
   </main>
+  <footer>JARVIS AI · By Rolex_key</footer>
 </body>
 </html>

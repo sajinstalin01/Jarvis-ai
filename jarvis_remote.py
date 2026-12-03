@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SESSION_SECONDS = 600
 ACTIVE_SECONDS = 45
@@ -19,6 +20,22 @@ MAX_DEVICES = 32
 ASSETS = Path(__file__).resolve().parent / "assets" / "remote"
 PAGES = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
          "/app.js": ("app.js", "text/javascript"), "/styles.css": ("styles.css", "text/css")}
+IMAGES = {"/hologram-globe.svg": ASSETS.parent / "hologram-globe.svg",
+          "/hologram-helmet.svg": ASSETS.parent / "hologram-helmet.svg"}
+
+
+def relay_origin(value):
+    """Validate an HTTPS origin selected by the desktop owner."""
+    try:
+        url = urlsplit(str(value or "").strip())
+        port = url.port
+    except ValueError:
+        return ""
+    host = url.hostname or ""
+    if (url.scheme != "https" or url.username or url.password or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host)
+            or url.path not in {"", "/"} or url.query or url.fragment or port == 0):
+        return ""
+    return f"https://{host}{':' + str(port) if port and port != 443 else ''}/"
 
 _DESKTOP_COMMANDS = {
     "dashboard", "briefing", "mute assistant", "unmute assistant", "pause", "resume",
@@ -127,7 +144,7 @@ class JarvisRemoteServer:
             self._devices.clear()
             return self.token
 
-    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None):
+    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None, *, proxied=False):
         with self._lock:
             if self.server is not None:
                 return self.token
@@ -160,7 +177,7 @@ class JarvisRemoteServer:
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Referrer-Policy", "no-referrer")
                     self.send_header("Content-Security-Policy",
-                                     "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+                                     "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; "
                                      "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
                     self.end_headers()
                     self.wfile.write(body)
@@ -184,12 +201,18 @@ class JarvisRemoteServer:
                             self._send(503, {"ok": False, "error": "Companion assets unavailable."})
                             return
                         self._write(200, body, mime)
+                    elif self.path in IMAGES:
+                        try:
+                            self._write(200, IMAGES[self.path].read_bytes(), "image/svg+xml")
+                        except OSError:
+                            self._send(404, {"ok": False, "error": "Image unavailable."})
                     elif self.path == "/api/status":
                         if not owner._authenticate(self._bearer()):
                             self._reject()
                             return
                         devices = owner.devices()
                         self._send(200, {"ok": True, "status": owner.status_handler(),
+                                         "expires_at": owner.token_expires_at, "server_time": time.time(),
                                          "devices": {"paired": len(devices),
                                                      "online": sum(row["online"] for row in devices)}})
                     else:
@@ -214,7 +237,8 @@ class JarvisRemoteServer:
                             if not owner._authenticate(token, pairing=True):
                                 self._reject()
                                 return
-                            device = owner._pair(token, self.client_address[0], self.headers.get("User-Agent", ""),
+                            address = "HTTPS relay" if proxied and self.client_address[0] == "127.0.0.1" else self.client_address[0]
+                            device = owner._pair(token, address, self.headers.get("User-Agent", ""),
                                                  self._payload().get("label"))
                             if not device:
                                 self._reject()
@@ -255,7 +279,8 @@ class JarvisRemoteServer:
                 self.scheme = "https" if allow_lan else "http"
                 self.token = secrets.token_urlsafe(32)
                 self.token_expires_at = time.time() + SESSION_SECONDS
-                self.thread = threading.Thread(target=server.serve_forever, name="JarvisRemoteAPI", daemon=True)
+                self.thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .15},
+                                               name="JarvisRemoteAPI", daemon=True)
                 self.thread.start()
                 self._expiry_timer = threading.Timer(SESSION_SECONDS, self.stop, args=(server,))
                 self._expiry_timer.daemon = True
