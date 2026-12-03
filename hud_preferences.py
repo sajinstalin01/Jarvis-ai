@@ -25,6 +25,7 @@ QUALITY = {
     "Ultra": (60, 28), "High": (60, 16), "Balanced": (30, 12),
     "Low": (24, 5), "Performance": (15, 0), "Static": (0, 0),
 }
+WEATHER_PROVIDERS = {"auto": "Automatic", "openweather": "OpenWeather", "weatherapi": "WeatherAPI.com"}
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class HudPreferences:
     address: str = "Sir"
     city: str = ""
     weather_enabled: bool = False
+    weather_provider: str = "auto"
     style: str = "Polished and concise"
     hidden: tuple = ()
     shortcuts: tuple = ()
@@ -96,7 +98,8 @@ class HudPreferences:
             values[key] = value
         if "weather_enabled" not in data:
             values["weather_enabled"] = bool(values["city"])
-        for key, choices in (("theme", THEMES), ("quality", QUALITY), ("startup_engine", ENGINES)):
+        for key, choices in (("theme", THEMES), ("quality", QUALITY), ("startup_engine", ENGINES),
+                             ("weather_provider", WEATHER_PROVIDERS)):
             if values[key] not in choices:
                 values[key] = getattr(base, key)
         for key in ("accent", "background"):
@@ -132,7 +135,8 @@ class HudSettings(QDialog):
 
         for key, title, choices in (("theme", "Interface", [(k, v[0]) for k, v in THEMES.items()]),
                                     ("quality", "Animation quality", [(k, k) for k in QUALITY]),
-                                    ("startup_engine", "Startup speech engine", list(ENGINES.items()))):
+                                    ("startup_engine", "Startup speech engine", list(ENGINES.items())),
+                                    ("weather_provider", "Weather provider", list(WEATHER_PROVIDERS.items()))):
             combo = QComboBox()
             for data, display in choices:
                 combo.addItem(display, data)
@@ -166,7 +170,7 @@ class HudSettings(QDialog):
             field = QLineEdit(getattr(current, key))
             field.setMaxLength(70)
             if key == "city":
-                field.setPlaceholderText("Kochi,IN")
+                field.setPlaceholderText("Kochi or 9.93,76.27")
             add(key, title, field, field.text)
         zone = QLineEdit(current.timezone)
         zone.setPlaceholderText("Windows local time, or Asia/Kolkata")
@@ -187,7 +191,7 @@ class HudSettings(QDialog):
             ("reduce_motion", "Reduced motion"), ("startup", "Show startup sequence"),
             ("startup_voice", "Speak a startup greeting"), ("startup_sound", "Play the startup chime"),
             ("helmet", "Show the holographic helmet"), ("earth", "Show the Earth horizon"),
-            ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show OpenWeather forecast"),
+            ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show weather forecast"),
         ):
             field = QCheckBox(title)
             field.setChecked(getattr(current, key))

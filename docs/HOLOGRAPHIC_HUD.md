@@ -39,12 +39,12 @@ Python 3.11 was used to test the HUD. The **hud-next-generation** branch is avai
 
 ## Optional weather
 
-1. Sign in to OpenWeather and create a key under **API keys**. The current weather and 5-day/3-hour APIs are available in the free plan. [OpenWeather account](https://home.openweathermap.org/) · [Weather API plans](https://openweathermap.org/price)
-2. In JARVIS, open **API Management**, select **OpenWeather**, and save the key. **Save & check keys** can verify authentication. You can also set `OPENWEATHER_API_KEY` in a local `.env`.
-3. Under **Settings → HUD appearance**, enter a **Weather city** such as `Kochi,IN`, enable **Show OpenWeather forecast**, and save. Use the country code to distinguish cities with the same name.
-4. Select **Forecast** on the dashboard to see current conditions, a temperature chart for the next 24 hours, and a daily forecast with temperature ranges and precipitation chances when available. Select **Read aloud** for a spoken summary.
+1. Create a key for either provider. **WeatherAPI.com** supplies current conditions, up to three days of forecast in JARVIS, and air quality when available. **OpenWeather** supplies current conditions and forecasts in three-hour intervals over five days. [WeatherAPI.com account](https://www.weatherapi.com/) · [WeatherAPI.com docs](https://www.weatherapi.com/docs/) · [OpenWeather account](https://home.openweathermap.org/)
+2. Open **API Management**, select the provider that issued your key, and save it. **Save & check keys** verifies authentication. You can also set `WEATHERAPI_API_KEY` or `OPENWEATHER_API_KEY` in a local `.env`.
+3. Open **Settings → HUD appearance**. Enter a city such as `Kochi` or coordinates such as `9.93,76.27`, enable **Show weather forecast**, and save. **Automatic** tries WeatherAPI.com first if it has a key and can fall back to OpenWeather. Selecting a named provider uses that provider.
+4. Select **Forecast** on the desktop to see conditions, a temperature chart, and daily forecast readings. Click **Refresh** after changing a key or location, or **Read aloud** for a spoken summary. Paired browsers also show the conditions and temperature chart.
 
-Newly created keys can take time to activate. If OpenWeather briefly becomes unreachable, JARVIS keeps the last report visible and labels it. Turn weather off to stop scheduled lookups. [OpenWeather API key guide](https://openweathermap.org/appid)
+If a new OpenWeather key is rejected, verify it in your account and allow time for activation. JARVIS keeps the last available report if a refresh fails and labels it. If the city is ambiguous or missing, enter coordinates to use the same location with both providers. [OpenWeather API key guide](https://openweathermap.org/appid)
 
 ## Phone companion setup
 
@@ -65,6 +65,8 @@ Choose a route in **Settings → Desktop & Branding → Phone network**.
 
 Open **File Manager → Drives** on the desktop to browse folders and drives available to your Windows account. Double-click an accessible file to open it in its default application. **Apps & Tools** lists installed desktop and Microsoft Store apps when app-list permission is enabled, and launches them through the existing Windows controls.
 
+**Open Apps** on the desktop and phone shows applications whose visible windows Windows attributes to their own process. With **Read Apps** and **Window Control** enabled, choose an open app to bring it forward, minimize it, maximize it, restore it, or ask its windows to close. Confirm a close request in the interface. The app can ask you to save on the PC. Opening an already identified app tries to bring its existing window forward. The phone also shows system readings, voice controls, speaker volume, and permitted desktop actions.
+
 For a paired phone, click **Share folder** on the PC before using **Shared files** on the companion. Phones can browse that folder and download supported files up to 32 MiB each. Use **Stop sharing** to revoke access immediately. The companion’s **Installed apps** list uses the desktop’s app-list permission. Remote app launches use the existing allowlist.
 
 ## Changed components
@@ -74,7 +76,7 @@ For a paired phone, click **Share folder** on the PC before using **Shared files
 | **command_dashboard.py**, **hud_graphics.py**, **hud_effects.py**, **hud_preferences.py** | Dashboard layout, reactor, animation clock, boot overlay, themes, and editable controls |
 | **assets/hologram-portrait.svg**, **assets/hologram-helmet.svg**, **assets/hologram-globe.svg** | Original editable vector artwork. The existing command-horizon artwork is a static fallback |
 | **hud_audio.py**, **hud_services.py**, **hud_recording.py** | FFT analysis, system and provider data, and user-initiated screen capture |
-| **openweather.py**, **hud_weather.py** | OpenWeather integration, plotted forecast, and spoken weather briefing |
+| **openweather.py**, **weather_api.py**, **hud_weather.py** | Weather providers, plotted forecast, air quality, and spoken weather briefing |
 | **hud_chat.py**, **jarvis_ai.py**, **providers/openai_chat.py** | Conversation UI, threaded streaming, cancellations, and optional OpenAI transport |
 | **jarvis.py**, **ui.py**, **voice_control.py**, **core/audio_devices.py** | Existing Windows application, Qt signals, recordings, and speech integration |
 | **startup_greeting.py**, **hud_preferences.py** | Time-zone selection, startup messages, and startup voice preferences |

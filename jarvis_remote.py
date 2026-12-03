@@ -44,7 +44,9 @@ def relay_origin(value):
 _DESKTOP_COMMANDS = {
     "dashboard", "briefing", "mute assistant", "unmute assistant", "pause", "resume",
     "stop", "pause speech", "resume speech", "stop speech",
+    "pc volume up", "pc volume down", "pc volume mute",
 }
+_WINDOW_ACTIONS = {"focus", "minimize", "maximize", "restore", "close"}
 
 
 @dataclass
@@ -101,10 +103,12 @@ def remote_command(value):
 
 
 class JarvisRemoteServer:
-    def __init__(self, command_handler, status_handler, *, app_catalog=None):
+    def __init__(self, command_handler, status_handler, *, app_catalog=None, running_apps=None, window_action=None):
         self.command_handler = command_handler
         self.status_handler = status_handler
         self.app_catalog = app_catalog
+        self.running_apps = running_apps
+        self.window_action = window_action
         self.server = None
         self.thread = None
         self.token = None
@@ -286,12 +290,13 @@ class JarvisRemoteServer:
                                                      "online": sum(row["online"] for row in devices)}})
                     elif route in {"/api/files", "/api/files/download"}:
                         self._shared_files(route, address.query)
-                    elif route == "/api/apps":
+                    elif route in {"/api/apps", "/api/windows"}:
                         if not owner._authenticate(self._bearer()):
                             self._reject()
                             return
+                        source = owner.running_apps if route == "/api/windows" else owner.app_catalog
                         try:
-                            apps = owner.app_catalog() if owner.app_catalog else []
+                            apps = source() if source else []
                         except PermissionError:
                             self._send(403, {"ok": False, "error": "App discovery is disabled on the desktop."})
                             return
@@ -365,7 +370,7 @@ class JarvisRemoteServer:
                     return body
 
                 def do_POST(self):
-                    if self.path not in {"/api/pair", "/api/command", "/api/disconnect"}:
+                    if self.path not in {"/api/pair", "/api/command", "/api/disconnect", "/api/windows"}:
                         self._send(404, {"ok": False, "error": "Not found."})
                         return
                     token = self._bearer()
@@ -390,12 +395,28 @@ class JarvisRemoteServer:
                                 owner._devices.pop(_digest(token), None)
                             self._send(200, {"ok": True})
                             return
+                        if self.path == "/api/windows":
+                            payload = self._payload()
+                            identifier, action = payload.get("id"), payload.get("action")
+                            confirmed = payload.get("confirmed") is True
+                            if (not isinstance(identifier, str) or not re.fullmatch(r"[0-9]{1,10}\.[0-9]{1,16}", identifier)
+                                    or not isinstance(action, str) or action not in _WINDOW_ACTIONS
+                                    or (action == "close" and not confirmed)):
+                                raise ValueError("Invalid window action.")
+                            if not owner.window_action:
+                                self._send(503, {"ok": False, "error": "Window controls are unavailable."})
+                                return
+                            accepted, result = owner.window_action(identifier, action, confirmed=confirmed)
+                            self._send(200 if accepted else 409, {"ok": accepted, "result": result, "error": "" if accepted else result})
+                            return
                         selected = remote_command(self._payload().get("command"))
                         result = (json.dumps(owner.status_handler(), ensure_ascii=False) if selected == "pc status"
                                   else owner.command_handler(selected))
                         self._send(200, {"ok": True, "result": result})
                     except (ValueError, TypeError):
                         self._send(400, {"ok": False, "error": "Request could not be processed."})
+                    except PermissionError:
+                        self._send(403, {"ok": False, "error": "The desktop denied permission for this action."})
                     except OSError:
                         return
                     except Exception:

@@ -25,6 +25,7 @@ PROVIDERS = {
     "openai": {"title": "OpenAI", "env": "OPENAI_API_KEY", "legacy": ("openai_api_key",)},
     "elevenlabs": {"title": "ElevenLabs", "env": "ELEVENLABS_API_KEY", "legacy": ("elevenlabs_api_key",)},
     "openweather": {"title": "OpenWeather", "env": "OPENWEATHER_API_KEY", "legacy": ("openweather_api_key",)},
+    "weatherapi": {"title": "WeatherAPI.com", "env": "WEATHERAPI_API_KEY", "legacy": ("weatherapi_api_key",)},
 }
 ALIASES = {
     "google": "gemini", "google gemini": "gemini", "genai": "gemini",
@@ -307,6 +308,9 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
                 response.read(1024)
         elif name == "openweather":
             from openweather import probe_weather_key
+            probe_weather_key(key, timeout)
+        elif name == "weatherapi":
+            from weather_api import probe_weather_key
             probe_weather_key(key, timeout)
         return {"provider": title, "key": mask_api_key(key), "status": "VALID",
                 "detail": "Authenticated API request succeeded."}

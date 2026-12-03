@@ -152,6 +152,49 @@ class AppControlManager:
             _start_apps_index.cache_clear()
         return filter_installed_apps(_start_apps_index(), query="", limit=10_000)
 
+    def running_apps(self, _refresh=False):
+        from core.appidentity import desktop_apps
+
+        if not self.permissions.has("app_list"):
+            raise PermissionError("App discovery is disabled. Enable Read Apps in JARVIS permissions.")
+        return [{"id": app.identifier, "name": app.label, "windows": app.windows} for app in desktop_apps()[:120]]
+
+    def app_window_action(self, identifier, action, *, confirmed=False):
+        from core.appidentity import desktop_apps, desktop_window_action
+
+        if not self.permissions.has("app_list") or not self.permissions.has("window_control"):
+            raise PermissionError("Enable Read Apps and Window Control in JARVIS permissions.")
+        if action not in {"focus", "minimize", "maximize", "restore", "close"} or action == "close" and not confirmed:
+            raise ValueError("Choose a supported action and confirm any close request.")
+        app = next((item for item in desktop_apps() if item.identifier == identifier), None)
+        if app is None:
+            return False, "This app is no longer open. Refresh the running apps list."
+        if not desktop_window_action(app, action):
+            return False, f"Windows could not {action} {app.label}. The window may be closed or restricted."
+        if action == "close":
+            return True, f"Asked {app.label} to close. Check the PC for any save prompts."
+        return True, f"Requested {action} for {app.label}."
+
+    def open_known_app(self, name, search_query=None):
+        from core.appidentity import desktop_apps, desktop_window_action, fold, spelling_variants
+
+        if not self.permissions.has("app_launch"):
+            return False, "App-launch permission is disabled. Use 'grant permission launch apps' to enable it."
+        if not launch_app:
+            return False, "App launching helper is unavailable."
+        if not search_query and platform.system() == "Windows":
+            requested = set(spelling_variants(name))
+            requested.update(value[:-3] for value in requested.copy() if value.endswith("exe"))
+            try:
+                match = next((item for item in desktop_apps() if {fold(item.name), fold(item.label)} & requested), None)
+            except RuntimeError:
+                match = None
+            if match:
+                focused = self.permissions.has("window_control") and desktop_window_action(match, "focus")
+                extra = " Brought it to the front." if focused else " Its existing window is still open."
+                return True, f"{match.label} is already open." + extra
+        return launch_app(name, search_query=search_query)
+
     def handle_command(self, raw: str):
         """Return a response for app-control commands, or None when unrelated."""
         raw = str(raw or "").strip()

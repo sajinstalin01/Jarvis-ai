@@ -381,6 +381,10 @@ def _windows_by_pid() -> dict[int, list[str]]:
         from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+        user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+        user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         titles: dict[int, list[str]] = {}
 
         WNDENUMPROC = ctypes.WINFUNCTYPE(
@@ -439,6 +443,100 @@ class Match:
         """
         stem = os.path.splitext(self.name or "")[0]
         return stem or self.name or f"pid {self.pid}"
+
+
+@dataclass(frozen=True)
+class DesktopApp:
+    pid: int
+    created_ms: int
+    name: str
+    windows: int
+
+    @property
+    def identifier(self):
+        return f"{self.pid}.{self.created_ms}"
+
+    @property
+    def label(self):
+        return _DESKTOP_NAMES.get(self.name.casefold(), self.name)
+
+
+_DESKTOP_NAMES = {
+    "calculatorapp": "Calculator", "chrome": "Google Chrome", "msedge": "Microsoft Edge",
+    "code": "Visual Studio Code", "explorer": "File Explorer", "notepad": "Notepad",
+    "windowsterminal": "Windows Terminal", "taskmgr": "Task Manager", "winword": "Microsoft Word",
+    "excel": "Microsoft Excel", "powerpnt": "Microsoft PowerPoint",
+    "systemsettings": "Windows Settings",
+}
+
+
+def _protected_window_pids():
+    protected = {os.getpid()}
+    try:
+        protected.update(parent.pid for parent in psutil.Process().parents())
+    except psutil.Error:
+        pass
+    return protected
+
+
+def desktop_apps():
+    """Return current Windows desktop apps without exposing titles or file paths."""
+    if _OS != "Windows" or not _PSUTIL:
+        raise RuntimeError("Visible apps require Windows and psutil.")
+    excluded = _protected_window_pids()
+    apps = []
+    for pid, titles in _windows_by_pid().items():
+        if pid in excluded:
+            continue
+        try:
+            process = psutil.Process(pid)
+            name = os.path.splitext(process.name())[0]
+            if name and name.casefold() != "applicationframehost":
+                apps.append(DesktopApp(pid, round(process.create_time() * 1000), name, len(titles)))
+        except (OSError, psutil.Error):
+            continue
+    return sorted(apps, key=lambda item: (item.name.casefold(), item.pid))
+
+
+def desktop_window_action(app, action):
+    """Send standard window requests to the selected live Windows process."""
+    if _OS != "Windows":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        process = psutil.Process(app.pid)
+        if (round(process.create_time() * 1000) != app.created_ms or app.pid in _protected_window_pids()
+                or os.path.normcase(process.exe()) == os.path.normcase(sys.executable)):
+            return False
+    except (OSError, psutil.Error):
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.ShowWindowAsync.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    user32.IsIconic.argtypes = (wintypes.HWND,)
+    user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    actions = {"minimize": 6, "maximize": 3, "restore": 9}
+    accepted = False
+    for hwnd in _hwnds_for(app.pid):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != app.pid or user32.GetWindowTextLengthW(hwnd) <= 0:
+            continue
+        if action == "focus":
+            if user32.IsIconic(hwnd):
+                user32.ShowWindowAsync(hwnd, actions["restore"])
+            if user32.SetForegroundWindow(hwnd):
+                return True
+        elif action == "close":
+            accepted |= bool(user32.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE
+        elif action in actions:
+            accepted |= bool(user32.ShowWindowAsync(hwnd, actions[action]))
+    return accepted
 
 
 # Scores. Named rather than inline so the ordering is a statement about intent
@@ -749,6 +847,8 @@ def _hwnds_for(pid: int) -> list[int]:
         from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         found: list[int] = []
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
                                          wintypes.LPARAM)

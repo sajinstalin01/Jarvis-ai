@@ -11,6 +11,7 @@ from unittest.mock import patch
 from hud_audio import analyze_pcm
 from hud_services import check_connections, local_greeting
 from openweather import WeatherError, fetch_weather
+from weather_api import fetch_weather as fetch_weatherapi
 from jarvis_ai import ResponseCancelled, _collect_stream
 from jarvis_services import JarvisStore
 from startup_greeting import startup_message, startup_selection
@@ -124,3 +125,43 @@ class HolographicHudTests(TestCase):
         self.assertEqual(report.temperature, 0)
         self.assertEqual(report.forecast, ())
         self.assertEqual(report.forecast_error, "Forecast unavailable.")
+
+    def test_openweather_coordinates_skip_geocoding(self):
+        with patch("openweather._request", side_effect=[
+            {"main": {"temp": 23}, "dt": 1_780_000_000, "name": "Kochi", "sys": {"country": "IN"}},
+            {"list": []},
+        ]) as api:
+            report = fetch_weather("9.93,76.27", "test-openweather-key")
+        self.assertEqual(report.city, "Kochi, IN")
+        self.assertEqual(api.call_args_list[0].args[0], "/data/2.5/weather")
+        self.assertEqual(api.call_args_list[0].args[1]["lat"], 9.93)
+
+    def test_weatherapi_passes_city_aqi_and_parses_local_hours(self):
+        epoch = 1_780_000_000
+        observed = {"location": {"name": "Kochi", "country": "India", "tz_id": "Asia/Kolkata", "lat": 9.93, "lon": 76.27},
+                    "current": {"last_updated_epoch": epoch, "temp_c": 26, "feelslike_c": 28, "wind_kph": 10,
+                                "condition": {"text": "Light rain"}, "air_quality": {"us-epa-index": 1, "pm2_5": 8.5}}}
+        forecast = {"forecast": {"forecastday": [{"hour": [
+            {"time_epoch": epoch + offset, "temp_c": 25, "chance_of_rain": 50}
+            for offset in (-3600, 3600, 7200, 90000)
+        ]}]}}
+        with patch("weather_api._request", side_effect=[observed, forecast]) as api:
+            report = fetch_weatherapi("Kochi", "weatherapi-test-key")
+        self.assertEqual(report.provider, "WeatherAPI.com")
+        self.assertEqual((report.condition, report.aqi_index, report.pm25), ("Light rain", 1, 8.5))
+        self.assertEqual([row.rain for row in report.next_day], [.5, .5])
+        self.assertEqual(report.observed.utcoffset(), timedelta(hours=5, minutes=30))
+        self.assertEqual(api.call_args_list[0].args[1], {"q": "Kochi", "aqi": "yes"})
+        self.assertEqual(api.call_args_list[1].args[1]["q"], "9.93,76.27")
+
+    def test_weatherapi_falls_back_to_current_conditions_without_aqi_if_plan_requires(self):
+        observed = {"location": {"name": "Example", "tz_id": "UTC"},
+                    "current": {"last_updated_epoch": 1_780_000_000, "temp_c": 0}}
+        with patch("weather_api._request", side_effect=[
+            WeatherError("Plan limited", 403, vendor_code=2009), observed, WeatherError("Forecast offline")
+        ]) as api:
+            report = fetch_weatherapi("Example", "weatherapi-test-key")
+        self.assertEqual(api.call_args_list[1].args[1], {"q": "Example", "aqi": "no"})
+        self.assertEqual(report.temperature, 0)
+        self.assertIsNone(report.aqi_index)
+        self.assertEqual(report.forecast_error, "Forecast offline")

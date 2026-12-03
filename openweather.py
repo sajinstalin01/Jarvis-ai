@@ -11,9 +11,10 @@ BASE_URL = "https://api.openweathermap.org"
 
 
 class WeatherError(ValueError):
-    def __init__(self, message, code=None):
+    def __init__(self, message, code=None, *, vendor_code=None):
         super().__init__(message)
         self.code = code
+        self.vendor_code = vendor_code
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -22,23 +23,35 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _request(path, parameters, key, timeout=5):
-    query = urlencode({**parameters, "appid": key})
+    return request_json(BASE_URL, path, {**parameters, "appid": key}, "OpenWeather", timeout)
+
+
+def request_json(origin, path, parameters, provider, timeout=5, error_fields=None):
+    query = urlencode(parameters)
     try:
-        with build_opener(_NoRedirect()).open(f"{BASE_URL}{path}?{query}", timeout=timeout) as response:
-            return json.loads(response.read(256_000))
+        with build_opener(_NoRedirect()).open(f"{origin}{path}?{query}", timeout=timeout) as response:
+            return json.loads(response.read(512_000))
     except HTTPError as exc:
         code = exc.code
-        exc.close()
+        with exc:
+            if error_fields is not None:
+                try:
+                    error_number = json.loads(exc.read(4096))["error"]["code"]
+                except (ValueError, TypeError, KeyError, OSError):
+                    error_number = None
+                if isinstance(error_number, int) and error_number in error_fields:
+                    message, category = error_fields[error_number]
+                    raise WeatherError(message, category, vendor_code=error_number) from None
         message = {
-            401: "OpenWeather rejected the API key. Check it or wait for activation.",
-            403: "Your OpenWeather key lacks access to this endpoint.",
-            429: "OpenWeather's request limit was reached. Try again later.",
-        }.get(code, f"OpenWeather returned HTTP {code}.")
+            401: f"{provider} rejected the API key. Check its value and activation.",
+            403: f"Your {provider} key lacks access to this endpoint.",
+            429: f"{provider}'s request limit was reached. Try again later.",
+        }.get(code, f"{provider} returned HTTP {code}.")
         raise WeatherError(message, code) from None
     except (URLError, OSError):
-        raise WeatherError("OpenWeather connection failed. Check your internet connection.") from None
+        raise WeatherError(f"{provider} connection failed. Check your internet connection.") from None
     except (ValueError, TypeError):
-        raise WeatherError("OpenWeather returned unreadable data.") from None
+        raise WeatherError(f"{provider} returned unreadable data.") from None
 
 
 def probe_weather_key(key, timeout=5):
@@ -76,10 +89,18 @@ class WeatherReport:
     wind_kmh: float | None
     forecast: tuple[ForecastPoint, ...]
     forecast_error: str = ""
+    provider: str = "OpenWeather"
+    aqi_index: int | None = None
+    pm25: float | None = None
+
+    @property
+    def next_day(self):
+        start = self.observed.timestamp()
+        return tuple(point for point in self.forecast if start <= point.time.timestamp() <= start + 24 * 3600)
 
     def broadcast(self):
         text = f"Weather for {self.city}. {self.temperature:.0f} degrees Celsius. {self.condition}."
-        upcoming = self.forecast[:8]
+        upcoming = self.next_day
         if upcoming:
             text += f" Over the next 24 hours, temperatures range from {min(p.low for p in upcoming):.0f} to {max(p.high for p in upcoming):.0f} degrees."
             chances = [p.rain for p in upcoming if p.rain is not None]
@@ -104,10 +125,17 @@ def _forecast_points(payload, zone):
 
 def fetch_weather(city, key):
     try:
-        places = _request("/geo/1.0/direct", {"q": city, "limit": 1}, key)
-        if not places:
-            raise WeatherError("City not found. Try a city and country code, such as Kochi,IN.")
-        place = places[0]
+        try:
+            lat, lon = map(float, city.split(","))
+        except ValueError:
+            places = _request("/geo/1.0/direct", {"q": city, "limit": 1}, key)
+            if not places:
+                raise WeatherError("City not found. Try a city and country code, such as Kochi,IN, or enter coordinates.")
+            place = places[0]
+        else:
+            if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+                raise WeatherError("Location coordinates are outside the valid latitude or longitude range.")
+            place = {"lat": lat, "lon": lon}
         coordinates = {"lat": place["lat"], "lon": place["lon"], "units": "metric"}
         current = _request("/data/2.5/weather", coordinates, key)
         zone = timezone(timedelta(seconds=current.get("timezone", 0)))
@@ -118,7 +146,8 @@ def fetch_weather(city, key):
             raise WeatherError("OpenWeather did not return a temperature for this city.")
         condition = _condition(current)
         speed = _number((current.get("wind") or {}).get("speed"))
-        location = ", ".join(str(v) for v in (place.get("name") or city, place.get("country")) if v)
+        country = place.get("country") or (current.get("sys") or {}).get("country")
+        location = ", ".join(str(v) for v in (place.get("name") or current.get("name") or city, country) if v)
     except WeatherError:
         raise
     except (KeyError, IndexError, AttributeError, TypeError, ValueError, OverflowError, OSError):

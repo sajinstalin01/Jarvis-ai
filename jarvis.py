@@ -199,6 +199,8 @@ class JarvisBridge:
         self._feature_hub = FeatureHub(ROOT, bridge=self)
         self.app_control = AppControlManager(ui)
         self.ui._win.installed_app_names = self.app_control.installed_app_names
+        self.ui._win.running_apps = self.app_control.running_apps
+        self.ui._win.app_window_action = self.app_control.app_window_action
         from pc_operator import PCOperator
         self.pc_operator = PCOperator(self.app_control.permissions, self.app_control._confirm)
         from features.device_integrations import DeviceIntegrationHub
@@ -251,7 +253,8 @@ class JarvisBridge:
         self.app_control.voice_confirmation = self._action_voice_confirmation
         self._voice.set_muted(self.ui.muted)
         self.remote = JarvisRemoteServer(self._remote_command, self._remote_status,
-                                         app_catalog=self.app_control.installed_app_names)
+                                         app_catalog=self.app_control.installed_app_names,
+                                         running_apps=self.app_control.running_apps, window_action=self._remote_window_action)
         self._remote_public_base = ""
         self._remote_vpn = PrivateVpn()
         self._remote_warning = ""
@@ -536,7 +539,17 @@ class JarvisBridge:
             print("[JARVIS] Shutdown warning:", exc)
 
     def _remote_status(self):
-        return {**system_metrics(), "commands_paused": self._commands_paused, **self._voice.remote_status()}
+        permissions = self.app_control.permissions
+        weather = self.ui._win._dashboard.weather_snapshot()
+        return {**system_metrics(), "commands_paused": self._commands_paused, **self._voice.remote_status(), "weather": weather,
+                "capabilities": {"apps": permissions.has("app_list"), "launch": permissions.has("app_launch"),
+                                 "windows": permissions.has("window_control"), "audio": permissions.has("system_settings"),
+                                 "lock": permissions.has("system_power")}}
+
+    def _remote_window_action(self, identifier, action, *, confirmed=False):
+        if self._commands_paused:
+            return False, "Desktop commands are paused. Resume them before controlling apps."
+        return self.app_control.app_window_action(identifier, action, confirmed=confirmed)
 
     def _remote_command(self, command):
         normalized = command.strip().lower()
@@ -548,12 +561,13 @@ class JarvisBridge:
         if self._commands_paused:
             return "Desktop commands are paused. Resume them before requesting an action."
         if normalized in ("lock", "lock screen", "pc lock"):
+            if not self.app_control.permissions.has("system_power"):
+                return "System power permission is disabled."
             return lock_screen()[1]
-        if normalized.startswith("launch ") and launch_app:
-            if not self.app_control.permissions.has("app_launch"):
-                return "App-launch permission is disabled."
-            ok, msg = launch_app(normalized[7:].strip())
-            return msg
+        if normalized.startswith("pc volume "):
+            return self.pc_operator.volume(normalized.rsplit(" ", 1)[1])
+        if normalized.startswith("launch "):
+            return self.app_control.open_known_app(normalized[7:].strip())[1]
         return "Remote command rejected."
 
     def _remote_action_on_ui(self, command):
@@ -931,7 +945,7 @@ class JarvisBridge:
             tail = raw[7:].strip()
             m = re.fullmatch(r"(.+?)\s+search\s+(.+)", tail, flags=re.I)
             app, query = (m.group(1), m.group(2)) if m else (tail, None)
-            ok, message = launch_app(app, search_query=query)
+            ok, message = self.app_control.open_known_app(app, search_query=query)
             return message
         if p.startswith("open "):
             target, query = parse_open_payload(raw[5:].strip())
@@ -952,7 +966,7 @@ class JarvisBridge:
 
             if not launch_app:
                 return "The app launcher is unavailable. You can still use 'search <query>'."
-            ok, message = launch_app(target, search_query=query)
+            ok, message = self.app_control.open_known_app(target, search_query=query)
             if ok:
                 return message
             if query and "search syntax is for browsers" in message.casefold():

@@ -45,6 +45,28 @@ class JarvisRemoteTests(unittest.TestCase):
         status, _ = self.request("/api/status")
         self.assertEqual(status, 401)
 
+    def test_running_app_actions_require_pairing_and_close_confirmation(self):
+        calls = []
+        identifier = "123.1780000000000"
+        self.remote.running_apps = lambda: [{"id": identifier, "name": "Example", "windows": 1}]
+        self.remote.window_action = lambda app, action, *, confirmed: (True, calls.append((app, action, confirmed)) or "Requested")
+        self.assertEqual(self.request("/api/windows")[0], 401)
+        _, pair = self.request("/api/pair", "POST", self.token, {"label": "Phone"})
+        peer = pair["token"]
+        status, data = self.request("/api/windows", token=peer)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["apps"][0]["id"], identifier)
+        for app, action, flag in ((identifier, "close", False), ("fake", "focus", True), (identifier, "kill", True)):
+            with self.subTest(action=action):
+                self.assertEqual(self.request("/api/windows", "POST", peer,
+                                              {"id": app, "action": action, "confirmed": flag})[0], 400)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.request("/api/windows", "POST", peer,
+                                      {"id": identifier, "action": "close", "confirmed": True})[0], 200)
+        self.assertEqual(calls, [(identifier, "close", True)])
+        self.remote.window_action = lambda *_args, **_kwargs: (False, "This app is no longer open.")
+        self.assertEqual(self.request("/api/windows", "POST", peer, {"id": identifier, "action": "focus"})[0], 409)
+
     def test_phone_hud_assets_and_session_deadline(self):
         with urlopen(self.base + "/", timeout=3) as response:
             self.assertIn(b"Phone Companion", response.read())

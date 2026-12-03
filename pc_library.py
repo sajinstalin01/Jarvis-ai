@@ -6,7 +6,7 @@ from threading import Thread
 from PyQt6.QtCore import QDir, QModelIndex, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFileSystemModel
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
     QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -115,15 +115,19 @@ class DriveBrowser(QWidget):
 
 class InstalledAppsBrowser(QWidget):
     ready = pyqtSignal(object, str)
+    action_complete = pyqtSignal(str)
 
-    def __init__(self, scan, launch):
+    def __init__(self, scan, launch, *, window_action=None):
         super().__init__()
         self.scan = scan
         self.launch = launch
+        self.window_action = window_action
+        self._action_pending = False
+        self._visible = []
         self.names = []
         self.running = False
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter installed desktop and Store apps")
+        self.search.setPlaceholderText("Filter open apps" if window_action else "Filter installed desktop and Store apps")
         self.search.textChanged.connect(self.render)
         self.apps = QListWidget()
         self.apps.itemActivated.connect(lambda _: self.launch_selected())
@@ -131,7 +135,7 @@ class InstalledAppsBrowser(QWidget):
         self.notice.setWordWrap(True)
         self.refresh = QPushButton("Refresh apps")
         self.refresh.clicked.connect(lambda: self.reload(True))
-        go = QPushButton("Launch selected")
+        go = QPushButton("Bring forward" if window_action else "Open selected")
         go.clicked.connect(self.launch_selected)
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.search, 1)
@@ -139,9 +143,17 @@ class InstalledAppsBrowser(QWidget):
         toolbar.addWidget(go)
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
+        if window_action:
+            controls = QHBoxLayout()
+            for title, action in (("Minimize", "minimize"), ("Maximize", "maximize"), ("Restore", "restore"), ("Close", "close")):
+                button = QPushButton(title)
+                button.clicked.connect(lambda _, value=action: self._window_request(value))
+                controls.addWidget(button)
+            layout.addLayout(controls)
         layout.addWidget(self.apps, 1)
         layout.addWidget(self.notice)
         self.ready.connect(self.loaded)
+        self.action_complete.connect(self._action_finished)
         self.reload(False)
 
     def reload(self, force):
@@ -149,12 +161,12 @@ class InstalledAppsBrowser(QWidget):
             return
         self.running = True
         self.refresh.setEnabled(False)
-        self.notice.setText("Reading Windows' installed apps…")
+        self.notice.setText("Checking open apps…" if self.window_action else "Reading Windows' installed apps…")
 
         def worker():
             try:
                 names = self.scan(force)
-                message = "" if names else "Windows returned no registered applications."
+                message = "" if names else ("No visible apps found." if self.window_action else "Windows returned no registered applications.")
             except (PermissionError, OSError, RuntimeError) as exc:
                 names, message = [], str(exc)
             try:
@@ -169,15 +181,50 @@ class InstalledAppsBrowser(QWidget):
         self.refresh.setEnabled(True)
         self.names = list(names)
         self.render()
-        self.notice.setText(message or f"{len(self.names):,} registered apps.")
+        self.notice.setText(message or f"{len(self.names):,} {'open apps' if self.window_action else 'registered apps'}.")
 
     def render(self):
         query = self.search.text().casefold().strip()
         self.apps.clear()
-        self.apps.addItems([text for text in self.names if query in text.casefold()])
+        if self.window_action:
+            self._visible = [row for row in self.names if query in row["name"].casefold()]
+            self.apps.addItems([f"{row['name']} · {row['windows']} open" for row in self._visible])
+        else:
+            self.apps.addItems([text for text in self.names if query in text.casefold()])
 
     def launch_selected(self):
+        if self.window_action:
+            self._window_request("focus")
+            return
         entry = self.apps.currentItem()
         if entry:
             name = " ".join(entry.text().split())
             self.launch(name)
+
+    def _window_request(self, action):
+        index = self.apps.currentRow()
+        if self._action_pending or index < 0:
+            return
+        row = self._visible[index]
+        if action == "close" and QMessageBox.question(
+                self, "Close app windows", f"Ask {row['name']} to close its visible windows? It may ask you to save.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self._action_pending = True
+
+        def work():
+            try:
+                _, message = self.window_action(row["id"], action, confirmed=action == "close")
+            except (PermissionError, ValueError, OSError, RuntimeError) as exc:
+                message = str(exc)
+            try:
+                self.action_complete.emit(message)
+            except RuntimeError:
+                pass
+
+        Thread(target=work, name="JarvisWindowAction", daemon=True).start()
+
+    def _action_finished(self, message):
+        self._action_pending = False
+        self.notice.setText(message)

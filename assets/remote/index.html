@@ -60,16 +60,44 @@
           <button type="button" id="mute" data-command="mute assistant">Mute mic</button>
           <button type="button" data-command="stop">Stop current work</button>
           <button type="button" id="lock" class="danger">Lock PC</button>
+          <button type="button" data-command="pause speech">Pause speech</button>
+          <button type="button" data-command="resume speech">Resume speech</button>
+          <button type="button" data-command="stop speech">Stop speech</button>
+          <button type="button" data-command="pc volume down" data-capability="audio">Volume down</button>
+          <button type="button" data-command="pc volume up" data-capability="audio">Volume up</button>
+          <button type="button" data-command="pc volume mute" data-capability="audio">Toggle speaker mute</button>
         </div>
       </section>
 
       <section class="glass launch" aria-labelledby="launch-heading">
-        <div class="section-title"><h2 id="launch-heading">App Launcher</h2><button id="load-apps" type="button">Find apps</button></div>
+        <div class="section-title"><h2 id="launch-heading">Installed Apps</h2><button id="load-apps" type="button">Find apps</button></div>
         <form id="launch-form">
           <label for="app">Installed application</label>
-          <div class="launch-row"><input id="app" list="installed-apps" maxlength="80" placeholder="e.g. Notepad" required><button type="submit">Open app</button></div>
+          <div class="launch-row"><input id="app" list="installed-apps" maxlength="80" placeholder="e.g. Notepad" required><button id="launch-app" type="submit">Open app</button></div>
           <datalist id="installed-apps"></datalist>
         </form>
+      </section>
+      <section class="glass launch" aria-labelledby="open-apps-heading">
+        <div class="section-title"><h2 id="open-apps-heading">Open Apps</h2><button id="scan-open" type="button">Refresh</button></div>
+        <p id="open-apps-status" class="secondary">Waiting for desktop status</p>
+        <label for="open-apps">Running apps with visible windows</label>
+        <select id="open-apps" size="5"></select>
+        <div class="controls">
+          <button type="button" data-window="focus">Bring forward</button>
+          <button type="button" data-window="minimize">Minimize</button>
+          <button type="button" data-window="maximize">Maximize</button>
+          <button type="button" data-window="restore">Restore</button>
+          <button type="button" data-window="close" class="danger">Close windows</button>
+        </div>
+      </section>
+      <section class="glass launch" id="weather-panel" aria-labelledby="weather-heading" hidden>
+        <h2 id="weather-heading">Weather</h2>
+        <p id="weather-current"></p>
+        <p id="weather-details" class="secondary"></p>
+        <svg id="weather-chart" viewBox="0 0 360 100" role="img" aria-label="Temperature forecast" hidden>
+          <path id="weather-line" d=""></path>
+        </svg>
+        <p id="weather-range" class="secondary"></p>
       </section>
       <section class="glass launch" id="file-panel" aria-labelledby="files-heading" hidden>
         <div class="section-title"><h2 id="files-heading">Shared Files</h2><button id="browse-files" type="button">Browse</button></div>

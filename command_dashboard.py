@@ -13,7 +13,7 @@ from PyQt6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox,
     QProgressBar, QPushButton, QScrollArea,
-    QSizeGrip, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QSizeGrip, QSizePolicy, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from hud_graphics import (
@@ -21,11 +21,12 @@ from hud_graphics import (
     font, icon, nav_icon, reactor_geometry, style_panels,
 )
 from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
-from hud_preferences import HudPreferences, HudSettings
+from hud_preferences import HudPreferences, HudSettings, WEATHER_PROVIDERS
 from core.api_key_manager import get_api_keys
 from hud_services import check_connections, local_greeting, provider_details
 from hud_weather import WeatherForecastDialog
 from openweather import WeatherError, fetch_weather
+from weather_api import fetch_weather as fetch_weatherapi
 from pc_library import DriveBrowser, InstalledAppsBrowser
 
 
@@ -771,8 +772,14 @@ class CommandDashboard(QWidget):
         if page == "files":
             inner.addWidget(DriveBrowser(), 1)
         elif page == "tools":
-            inner.addWidget(InstalledAppsBrowser(getattr(win, "installed_app_names", None),
-                                                 lambda name: self.command("open " + name)), 1)
+            apps = QTabWidget()
+            apps.addTab(InstalledAppsBrowser(getattr(win, "installed_app_names", None),
+                                             lambda name: self.command("launch " + name, show_chat=False)), "Installed apps")
+            if getattr(win, "app_window_action", None):
+                running = InstalledAppsBrowser(win.running_apps, None, window_action=win.app_window_action)
+                apps.addTab(running, "Open apps")
+                apps.currentChanged.connect(lambda _: running.reload(False) if apps.currentWidget() is running else None)
+            inner.addWidget(apps, 1)
         layout.addWidget(frame, int(page in {"files", "tools"}))
         if page not in {"files", "tools"}:
             layout.addStretch(1)
@@ -1139,39 +1146,49 @@ class CommandDashboard(QWidget):
             self._hardware.setText(f"High temperature · {size:.0f} GB RAM" if size else "High temperature")
             self._hardware.setStyleSheet("color:#FFC107;background:transparent")
 
-    def refresh_weather(self):
+    def refresh_weather(self, *, force=False):
         city = self.preferences.city
-        keys = get_api_keys("openweather")[:3] if self.preferences.weather_enabled and city else []
-        identity = (city, sha256("\0".join(keys).encode()).digest()) if keys else None
+        selection = self.preferences.weather_provider
+        providers = ("weatherapi", "openweather") if selection == "auto" else (selection,)
+        pools = [(provider, get_api_keys(provider)[:3]) for provider in providers] if self.preferences.weather_enabled and city else []
+        pools = [(provider, keys) for provider, keys in pools if keys]
+        fingerprints = tuple((provider, sha256("\0".join(keys).encode()).digest()) for provider, keys in pools)
+        identity = (city, selection, fingerprints) if pools else None
         if identity != self._weather_key:
             self._weather_key = identity
             self._weather_report = self._weather_stamp = None
             self._weather_status = ""
         if not identity:
-            self._weather_status = ("Weather is off. Enable OpenWeather in HUD appearance." if not self.preferences.weather_enabled
-                                    else "Set a city in HUD appearance." if not city else "Add an OpenWeather key in API Management.")
+            key_label = WEATHER_PROVIDERS[selection] if selection != "auto" else "OpenWeather or WeatherAPI.com"
+            self._weather_status = ("Weather is off. Enable it in HUD appearance." if not self.preferences.weather_enabled
+                                    else "Set a city in HUD appearance." if not city else f"Add a key for {key_label} in API Management.")
             self._display_weather()
             return
-        interval = 300 if self._weather_status else 900
+        interval = 10 if force else 300 if self._weather_status or (self._weather_report and self._weather_report.forecast_error) else 900
         if self._weather_pending or (self._weather_stamp is not None and monotonic() - self._weather_stamp < interval):
             return
         self._weather_pending = True
-        self._weather_status = "Updating OpenWeather…"
+        self._weather_status = "Updating weather…"
         self._display_weather()
 
         def worker():
-            report, error = None, ""
-            for key in keys:
-                try:
-                    report = fetch_weather(city, key)
-                    error = ""
-                    break
-                except WeatherError as exc:
-                    error = str(exc)
-                    if exc.code not in {401, 403}:
+            report, errors = None, []
+            for provider, keys in pools:
+                fetch = fetch_weatherapi if provider == "weatherapi" else fetch_weather
+                for key in keys:
+                    try:
+                        report = fetch(city, key)
                         break
+                    except WeatherError as exc:
+                        detail = str(exc)
+                        if detail not in errors:
+                            errors.append(detail)
+                        if exc.code not in {401, 403, 429}:
+                            break
+                if report:
+                    break
             try:
-                self.weather_results.emit(identity, report, error)
+                self.weather_results.emit(identity, report, "" if report else " ".join(errors))
             except RuntimeError:
                 pass
 
@@ -1199,13 +1216,25 @@ class CommandDashboard(QWidget):
         if self._forecast_dialog:
             self._forecast_dialog.set_report(report, status)
 
+    def weather_snapshot(self):
+        report = self._weather_report
+        if not report:
+            return None
+        return {"city": report.city, "temperature": report.temperature, "condition": report.condition,
+                "observed": report.observed.isoformat(), "provider": report.provider, "aqi": report.aqi_index,
+                "feels_like": report.feels_like, "humidity": report.humidity, "wind_kmh": report.wind_kmh,
+                "pm25": report.pm25, "stale": bool(self._weather_status),
+                "hours": [{"time": point.time.strftime("%H:%M"), "temp": point.temperature} for point in report.next_day]}
+
     def _open_forecast(self):
         if self._forecast_dialog:
             self._forecast_dialog.raise_()
             return
         win = self.window_owner
+        provider = self.preferences.weather_provider
         dialog = WeatherForecastDialog(win, win.on_weather_broadcast, self.open_preferences,
-                                       lambda: win._open_api_key_settings(provider="openweather"))
+                                       lambda: win._open_api_key_settings(provider=provider if provider != "auto" else "weatherapi"),
+                                       refresh=lambda: self.refresh_weather(force=True))
         self._forecast_dialog = dialog
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda _: setattr(self, "_forecast_dialog", None))

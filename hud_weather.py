@@ -1,4 +1,4 @@
-"""Graphical OpenWeather forecast and on-demand spoken briefing."""
+"""Graphical forecast and on-demand spoken briefing."""
 from itertools import groupby
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
@@ -20,7 +20,7 @@ class TemperatureGraph(QWidget):
         self.points = ()
 
     def set_forecast(self, points):
-        self.points = tuple(points[:8])
+        self.points = tuple(points)
         self.setAccessibleName("24-hour forecast: " + ", ".join(
             f"{point.time:%H:%M}, {point.temperature:.0f} degrees Celsius" for point in self.points))
         self.setToolTip("\n".join(f"{p.time:%a %H:%M} · {p.temperature:.0f} °C" for p in self.points))
@@ -36,9 +36,10 @@ class TemperatureGraph(QWidget):
         area = QRectF(self.rect()).adjusted(47, 14, -33, -26)
         low = min(p.temperature for p in self.points) - 1
         high = max(p.temperature for p in self.points) + 1
-        total = max(1.0, (self.points[-1].time - self.points[0].time).total_seconds())
+        start = self.points[0].time.timestamp()
+        total = max(1.0, self.points[-1].time.timestamp() - start)
         chart_points = [
-            QPointF(area.left() + (point.time - self.points[0].time).total_seconds() / total * area.width(),
+            QPointF(area.left() + (point.time.timestamp() - start) / total * area.width(),
                     area.bottom() - (point.temperature - low) / (high - low) * area.height())
             for point in self.points
         ]
@@ -63,19 +64,22 @@ class TemperatureGraph(QWidget):
         painter.setPen(QPen(QColor("#70EEFF"), 2.4))
         painter.drawPath(line)
         painter.setBrush(QColor("#DDFBFF"))
+        last_label = None
         for idx, (forecast, point) in enumerate(zip(self.points, chart_points)):
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(point, 3, 3)
-            if idx % 2 == 0 or idx == len(chart_points) - 1:
+            painter.drawEllipse(point, 2.5, 2.5)
+            last = idx == len(chart_points) - 1
+            if last or (last_label is None or point.x() - last_label >= 56) and chart_points[-1].x() - point.x() >= 56:
                 painter.setPen(QColor("#C6E4F2"))
                 painter.drawText(QRectF(point.x() - 27, area.bottom() + 5, 54, 18),
                                  Qt.AlignmentFlag.AlignCenter, format(forecast.time, "%H:%M"))
+                last_label = point.x()
 
 
 class WeatherForecastDialog(QDialog):
-    def __init__(self, parent, speak, settings, keys):
+    def __init__(self, parent, speak, settings, keys, *, refresh=None):
         super().__init__(parent)
-        self.setWindowTitle("OpenWeather forecast")
+        self.setWindowTitle("Weather forecast")
         self.setMinimumWidth(460)
         self.resize(535, 415)
         self._report = None
@@ -87,6 +91,7 @@ class WeatherForecastDialog(QDialog):
         self._current.setFont(headline)
         self._details = text_label()
         self._status = text_label()
+        self._source = text_label()
         self._graph = TemperatureGraph()
         self._days = [text_label() for _ in range(5)]
         days = QGridLayout()
@@ -97,6 +102,10 @@ class WeatherForecastDialog(QDialog):
         self._broadcast = QPushButton("Read aloud")
         self._broadcast.clicked.connect(self._read)
         buttons.addWidget(self._broadcast)
+        if refresh:
+            reload = QPushButton("Refresh")
+            reload.clicked.connect(refresh)
+            buttons.addWidget(reload)
         for title, callback in (("Weather settings", settings), ("API keys", keys), ("Close", self.close)):
             control = QPushButton(title)
             control.clicked.connect(callback)
@@ -108,33 +117,40 @@ class WeatherForecastDialog(QDialog):
         layout.addWidget(self._graph, 1)
         layout.addLayout(days)
         layout.addWidget(self._status)
-        layout.addWidget(text_label("Weather data provided by OpenWeather"))
+        layout.addWidget(self._source)
         layout.addLayout(buttons)
 
     def set_report(self, report, status):
         self._report = report
         self._broadcast.setEnabled(bool(report and self._speak))
-        self._graph.set_forecast(report.forecast if report else ())
+        self._graph.set_forecast(report.next_day if report else ())
         for cell in self._days:
             cell.clear()
         if not report:
             self._current.setText("Weather unavailable")
             self._details.clear()
+            self._source.clear()
             self._status.setText(status)
             return
         self._current.setText(f"{report.city} · {report.temperature:.0f} °C")
+        self._source.setText("Weather data provided by " + report.provider)
         details = [report.condition]
         for caption, value, suffix in (("Feels like", report.feels_like, " °C"), ("Humidity", report.humidity, "%"),
                                        ("Wind", report.wind_kmh, " km/h")):
             if value is not None:
                 details.append(f"{caption} {value:.0f}{suffix}")
+        if report.aqi_index:
+            category = ("Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous")[report.aqi_index - 1]
+            details.append(f"US EPA air quality: {category}")
+        if report.pm25 is not None:
+            details.append(f"PM₂.₅ {report.pm25:g} µg/m³")
         self._details.setText(" · ".join(details))
         self._status.setText(" · ".join(filter(None, (f"Observed {report.observed:%a %H:%M}", status, report.forecast_error))))
         for cell, (day, group) in zip(self._days, groupby(report.forecast, key=lambda item: item.time.date())):
             readings = list(group)
             rain = [point.rain for point in readings if point.rain is not None]
             cell.setText(f"{day:%a %d}\n{min(p.low for p in readings):.0f}° / {max(p.high for p in readings):.0f}°"
-                         + (f"\nRain {max(rain):.0%}" if rain else ""))
+                         + (f"\nPrecip. {max(rain):.0%}" if rain else ""))
 
     def _read(self):
         if self._speak and self._report:

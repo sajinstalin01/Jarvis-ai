@@ -5,6 +5,9 @@ const storageKey = "jarvis_companion_session";
 let token = "";
 let expiry = 0;
 let polling = false;
+let capabilities = {};
+let scanningApps = false;
+let updatingWindow = false;
 try {
   token = sessionStorage.getItem(storageKey) || "";
   localStorage.removeItem("jarvis_peer_2");
@@ -33,6 +36,9 @@ function showPairing() {
 function forget() {
   token = "";
   expiry = 0;
+  capabilities = {};
+  element("open-apps").textContent = "";
+  delete element("open-apps").dataset.snapshot;
   try { sessionStorage.removeItem(storageKey); } catch {}
   showPairing();
   state("idle", "Awaiting pairing");
@@ -131,6 +137,10 @@ async function status(report = false) {
     pause.textContent = desktop.commands_paused ? "Resume commands" : "Pause commands";
     mute.dataset.command = desktop.mic_muted ? "unmute assistant" : "mute assistant";
     mute.textContent = desktop.mic_muted ? "Unmute mic" : "Mute mic";
+    capabilities = desktop.capabilities || {};
+    renderAccess(desktop.commands_paused);
+    renderWeather(desktop.weather);
+    if (capabilities.apps) loadRunningApps();
     if (data.expires_at && data.server_time) {
       expiry = Date.now() + (data.expires_at - data.server_time) * 1000;
       updateCountdown();
@@ -210,6 +220,116 @@ element("load-apps").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+
+function renderAccess(paused) {
+  element("scan-open").disabled = capabilities.apps === false;
+  element("load-apps").disabled = capabilities.apps === false;
+  element("launch-app").disabled = capabilities.launch === false || Boolean(paused);
+  element("lock").disabled = capabilities.lock === false || Boolean(paused);
+  for (const control of document.querySelectorAll("[data-capability]")) {
+    if (control.dataset.capability) control.disabled = capabilities[control.dataset.capability] === false || Boolean(paused);
+  }
+  if (!capabilities.apps) {
+    element("open-apps").textContent = "";
+    delete element("open-apps").dataset.snapshot;
+    element("open-apps-status").textContent = "App discovery needs Read Apps permission on the desktop.";
+  }
+  updateWindowButtons(paused);
+}
+
+function updateWindowButtons(paused = element("pause").dataset.command === "resume") {
+  for (const control of document.querySelectorAll("[data-window]")) {
+    if (control.dataset.window) {
+      control.disabled = updatingWindow || !capabilities.windows || !element("open-apps").value || paused;
+    }
+  }
+}
+
+async function loadRunningApps(showError = false) {
+  if (!token || scanningApps || !capabilities.apps) return;
+  scanningApps = true;
+  const activeToken = token;
+  const choice = element("open-apps");
+  try {
+    const { apps } = await request("/api/windows", { key: activeToken });
+    if (activeToken !== token || !capabilities.apps) return;
+    const snapshot = JSON.stringify(apps);
+    if (snapshot !== choice.dataset.snapshot) {
+      const selected = choice.value;
+      choice.textContent = "";
+      for (const app of apps) {
+        const option = document.createElement("option");
+        option.value = app.id;
+        option.textContent = app.name + " · " + app.windows + (app.windows === 1 ? " window" : " windows");
+        choice.appendChild(option);
+      }
+      if (apps.some(app => app.id === selected)) choice.value = selected;
+      choice.dataset.snapshot = snapshot;
+    }
+    const status = apps.length ? apps.length + " open apps" : "No visible apps found.";
+    element("open-apps-status").textContent = status + (capabilities.windows ? "" : " Enable Window Control on the desktop to manage apps.");
+  } catch (error) {
+    if (activeToken !== token) return;
+    element("open-apps-status").textContent = "Open apps could not be refreshed.";
+    if (showError) message(error.message, true);
+  } finally {
+    scanningApps = false;
+    updateWindowButtons();
+  }
+}
+
+async function requestWindow(action) {
+  const id = element("open-apps").value;
+  if (!id || !capabilities.windows || updatingWindow) return;
+  if (action === "close" && !confirm("Ask this app to close its windows? Check your PC for any save prompts.")) return;
+  updatingWindow = true;
+  updateWindowButtons();
+  try {
+    const result = await request("/api/windows", { method: "POST", body: { id, action, confirmed: action === "close" } });
+    message(result.result);
+    setTimeout(() => loadRunningApps(), 900);
+  } catch (error) {
+    message(error.message, true);
+  } finally {
+    updatingWindow = false;
+    updateWindowButtons();
+  }
+}
+
+element("scan-open").addEventListener("click", () => loadRunningApps(true));
+element("open-apps").addEventListener("change", () => updateWindowButtons());
+for (const control of document.querySelectorAll("[data-window]")) {
+  if (control.dataset.window) control.addEventListener("click", () => requestWindow(control.dataset.window));
+}
+
+function renderWeather(weather) {
+  element("weather-panel").hidden = !weather;
+  if (!weather) return;
+  element("weather-current").textContent = weather.city + " · " + Math.round(weather.temperature) + " °C · " + weather.condition;
+  const details = [weather.provider];
+  if (typeof weather.feels_like === "number") details.push("Feels like " + Math.round(weather.feels_like) + " °C");
+  if (typeof weather.humidity === "number") details.push("Humidity " + Math.round(weather.humidity) + "%");
+  if (typeof weather.wind_kmh === "number") details.push("Wind " + Math.round(weather.wind_kmh) + " km/h");
+  if (weather.aqi) details.push("US EPA air-quality category " + weather.aqi + "/6");
+  if (typeof weather.pm25 === "number") details.push("PM₂.₅ " + weather.pm25 + " µg/m³");
+  if (weather.stale) details.push("Last available report");
+  element("weather-details").textContent = details.join(" · ");
+  const points = weather.hours || [];
+  const chart = element("weather-chart");
+  chart.toggleAttribute("hidden", points.length < 2);
+  if (points.length < 2) {
+    element("weather-range").textContent = "Hourly forecast unavailable.";
+    return;
+  }
+  const low = Math.min(...points.map(point => point.temp));
+  const high = Math.max(...points.map(point => point.temp));
+  const range = Math.max(1, high - low);
+  const path = points.map((point, i) => (i ? "L" : "M") + (8 + i / (points.length - 1) * 344) + " "
+    + (90 - (point.temp - low) / range * 80));
+  element("weather-line").setAttribute("d", path.join(" "));
+  element("weather-range").textContent = points[0].time + "–" + points[points.length - 1].time + " local time · "
+    + Math.round(low) + "° to " + Math.round(high) + " °C";
+}
 
 async function downloadFile(file, button) {
   button.disabled = true;
