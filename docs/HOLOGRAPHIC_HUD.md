@@ -2,17 +2,21 @@
 
 The primary entry point remains **jarvis.py**. The Windows launcher and its GitHub automatic updater continue to use the existing update configuration.
 
-## Install the development preview
+## Install or update on Windows
 
-From PowerShell, clone the **hud-next-generation** branch and open its directory.
+For a fresh install, open PowerShell and run:
 
-    git clone --branch hud-next-generation https://github.com/sajinstalin01/Jarvis-ai.git
+    git clone https://github.com/sajinstalin01/Jarvis-ai.git
     cd Jarvis-ai
-    python -m venv .venv
-    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+    .\run_windows.bat
+
+The launcher creates the virtual environment, installs dependencies, checks for GitHub updates, and starts JARVIS. If you already have a clone on **main**, run the launcher again or pull the update with **git pull --ff-only**.
+
+To launch directly from an existing virtual environment:
+
     .\.venv\Scripts\python.exe jarvis.py
 
-Python 3.11 was used for development. For an existing virtual environment, launch with the final command. The automatic updater remains configured for **main**. While evaluating the development branch, launch directly with the final command.
+Python 3.11 was used to test the HUD. The **hud-next-generation** branch is available for development. The automatic updater follows **main**.
 
 ## Configure your dashboard
 
