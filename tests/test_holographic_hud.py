@@ -1,0 +1,74 @@
+"""Regression tests for new HUD data paths without live cloud or audio devices."""
+from math import pi, sin
+from pathlib import Path
+from struct import pack
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from hud_audio import analyze_pcm
+from hud_services import check_connections, fetch_weather
+from jarvis_ai import ResponseCancelled, _collect_stream
+from jarvis_services import JarvisStore
+
+
+class HolographicHudTests(TestCase):
+    def test_live_spectrum_peaks_near_the_input_frequency(self):
+        rate = 16000
+        block = pack("<1600h", *(round(12500 * sin(2 * pi * 1030 * n / rate)) for n in range(1600)))
+        level, wave, bands = analyze_pcm(block, rate, 1)
+        self.assertGreater(level, .25)
+        self.assertGreater(max(map(abs, wave)), .2)
+        frequencies = [65 * (8000 / 65) ** (index / 16) for index in range(17)]
+        band = max(range(len(bands)), key=bands.__getitem__)
+        self.assertLessEqual(frequencies[band], 1030)
+        self.assertGreaterEqual(frequencies[band + 1], 1030)
+        silence = analyze_pcm(bytes(3200), rate, 1)
+        self.assertEqual(silence[0], 0)
+        self.assertFalse(any(silence[2]))
+
+    def test_streams_real_chunks_and_stops_after_cancellation(self):
+        updates = []
+        self.assertEqual(_collect_stream(iter(["A", "I"]), str, lambda text, _: updates.append(text),
+                                         lambda: False), "AI")
+        self.assertEqual(updates, ["A", "I"])
+        with self.assertRaises(ResponseCancelled):
+            _collect_stream(iter(["hidden"]), str, lambda *_: self.fail("Cancelled text leaked"), lambda: True)
+
+    def test_historical_messages_and_saved_conversations_are_separate(self):
+        with TemporaryDirectory() as temp:
+            store = JarvisStore(Path(temp) / "memory.sqlite3")
+            store.save_message("BOSS", "Previous conversation")
+            store.save_message("BOSS", "HUD message", conversation="hud")
+            self.assertEqual(store.search_history(conversation="hud")[0]["content"], "HUD message")
+            self.assertEqual(store.conversations()[0]["title"], "HUD message")
+            store.delete_conversation("hud")
+            self.assertEqual(store.search_history()[0]["content"], "Previous conversation")
+
+    def test_memory_import_deduplicates_and_preserves_previous_records(self):
+        with TemporaryDirectory() as temp:
+            store = JarvisStore(Path(temp) / "memory.sqlite3")
+            original = store.remember("Original")
+            imported = store.import_memories([{"content": "Original"}, {"content": "New memory"}])
+            self.assertEqual(imported, 1)
+            self.assertTrue(store.update_memory(original, "Edited"))
+            self.assertEqual(store.memory_database_health(), "ok")
+            self.assertEqual([item["content"] for item in store.export_memories()], ["Edited", "New memory"])
+
+    def test_failed_health_checks_never_report_connected(self):
+        with patch("hud_services.get_api_keys", side_effect=lambda name: ["example-credential"] if name == "groq" else []), \
+             patch("memory.config_manager.get_provider_config", return_value={}), \
+             patch("hud_services.probe_api_key", return_value={"status": "FAILED", "detail": "Network unavailable"}):
+            data = check_connections()
+        self.assertEqual(data["groq"]["status"], "FAILED")
+        self.assertIn("latency", data["groq"])
+        self.assertNotIn("example-credential", repr(data))
+        self.assertNotIn("status", data["gemini"])
+
+    def test_weather_uses_the_configured_city_coordinates(self):
+        with patch("hud_services._get_json", side_effect=[
+            {"results": [{"latitude": 12.9, "longitude": 77.6, "name": "Bengaluru"}]},
+            {"current": {"temperature_2m": 26, "weather_code": 3}},
+        ]) as api:
+            self.assertEqual(fetch_weather("Bengaluru"), ("26 °C · Cloudy", "Bengaluru"))
+            self.assertEqual(api.call_args.args[1]["latitude"], 12.9)

@@ -37,8 +37,8 @@ class JarvisStore:
         self._init_db()
 
     @contextmanager
-    def _connect(self):
-        connection = sqlite3.connect(str(self.db_path), timeout=10)
+    def _connect(self, *, timeout=10):
+        connection = sqlite3.connect(str(self.db_path), timeout=timeout)
         connection.row_factory = sqlite3.Row
         try:
             yield connection
@@ -91,6 +91,10 @@ class JarvisStore:
                     name TEXT PRIMARY KEY
                 );
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+            if "conversation" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN conversation TEXT NOT NULL DEFAULT 'legacy'")
+            db.execute("CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation, id)")
 
     @staticmethod
     def _now():
@@ -106,20 +110,34 @@ class JarvisStore:
             return db.execute("SELECT 1 FROM daily_briefings WHERE local_date = ?",
                               (day.isoformat(),)).fetchone() is not None
 
-    def save_message(self, speaker: str, content: str):
+    def save_message(self, speaker: str, content: str, *, conversation="legacy"):
         with self._connect() as db:
-            db.execute("INSERT INTO messages(created_at,speaker,content) VALUES(?,?,?)",
-                       (self._now(), speaker[:40], str(content)[:20000]))
+            db.execute("INSERT INTO messages(created_at,speaker,content,conversation) VALUES(?,?,?,?)",
+                       (self._now(), speaker[:40], str(content)[:20000], conversation))
 
-    def search_history(self, query: str = "", limit: int = 50):
+    def search_history(self, query: str = "", limit: int = 50, *, conversation=None):
         q = f"%{query.strip()}%"
-        with self._connect() as db:
+        with self._connect(timeout=.075 if conversation is not None else 10) as db:
             rows = db.execute(
                 "SELECT id,created_at,speaker,content FROM messages "
-                "WHERE (?='' OR content LIKE ?) ORDER BY id DESC LIMIT ?",
-                (query.strip(), q, max(1, min(int(limit), 200))),
+                "WHERE (?='' OR content LIKE ?) AND (? IS NULL OR conversation=?) ORDER BY id DESC LIMIT ?",
+                (query.strip(), q, conversation, conversation, max(1, min(int(limit), 200))),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def conversations(self):
+        with self._connect(timeout=.075) as db:
+            rows = db.execute(
+                "WITH threads AS (SELECT conversation, MIN(id) AS first, MAX(id) AS last "
+                "FROM messages WHERE conversation!='legacy' GROUP BY conversation) "
+                "SELECT threads.conversation, substr(messages.content,1,47) AS title FROM threads "
+                "JOIN messages ON messages.id=threads.first ORDER BY threads.last DESC LIMIT 100"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_conversation(self, conversation):
+        with self._connect() as db:
+            db.execute("DELETE FROM messages WHERE conversation=?", (conversation,))
 
     def clear_history(self):
         with self._connect() as db:
@@ -158,6 +176,38 @@ class JarvisStore:
     def memory_count(self):
         with self._connect() as db:
             return db.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    def update_memory(self, memory_id, content):
+        content = str(content).strip()
+        if not content:
+            raise ValueError("Memory text cannot be empty.")
+        with self._connect() as db:
+            return bool(db.execute("UPDATE memories SET content=? WHERE id=?",
+                                   (content, int(memory_id))).rowcount)
+
+    def export_memories(self):
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("SELECT created_at,content FROM memories ORDER BY id")]
+
+    def import_memories(self, records):
+        if not isinstance(records, list):
+            raise ValueError("The import must contain a JSON list of memories.")
+        with self._connect() as db:
+            existing = {row[0] for row in db.execute("SELECT content FROM memories")}
+            fresh = []
+            for record in records:
+                if not isinstance(record, dict) or not isinstance(record.get("content"), str):
+                    raise ValueError("Every memory must have a text content field.")
+                content = record["content"].strip()
+                if content and content not in existing:
+                    fresh.append((self._now(), content))
+                    existing.add(content)
+            db.executemany("INSERT INTO memories(created_at,content) VALUES(?,?)", fresh)
+            return len(fresh)
+
+    def memory_database_health(self):
+        with self._connect() as db:
+            return db.execute("PRAGMA quick_check").fetchone()[0]
 
     def relevant_memories(self, query):
         terms = tuple(dict.fromkeys(re.findall(r"\b\w{4,}\b", str(query).casefold())))[:8]

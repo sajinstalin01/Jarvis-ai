@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 300">
+<defs><linearGradient id="steel" x2=".75" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#215577"/><stop offset=".45" stop-color="#081B2C"/><stop offset="1" stop-color="#020B15"/></linearGradient></defs>
+<g fill="url(#steel)" stroke="#36DBFF" stroke-width="1.5" stroke-linejoin="round">
+<path d="M34 105 49 63 77 31 129 14 181 32 218 59 235 100 239 137 225 170 218 216 187 258 157 286 112 281 74 252 45 205 30 161Z"/>
+<path d="M98 38 130 32 164 41 184 83 211 98 215 153 200 163 195 207 165 251 116 250 82 226 64 189 62 150 50 120 67 82Z"/>
+<path d="M98 38 91 91 107 108 157 110 170 91 164 41M63 148 107 159 124 178 143 178 159 161 211 144M63 180 94 184 107 205 152 208 172 181 198 171M83 226 114 220 165 221 188 228M129 14 130 32M48 65 67 82M218 59 189 78M54 188 45 205M211 155 232 147M112 281 125 249M157 286 157 251" fill="none" stroke-opacity=".65"/>
+<path d="M68 134 106 140 118 153 106 156 76 149ZM201 130 169 140 156 151 168 153 195 145Z" fill="#80EFFF" stroke="#00bfff" stroke-width="3"/>
+<path d="M106 235 154 235M102 244 154 245M73 104 84 89M193 98 181 86" fill="none" stroke="#009DFF"/>
+</g><g fill="none" stroke="#1FA2CF" stroke-opacity=".5"><circle cx="132" cy="147" r="123"/><path d="M0 127h25m213 0h22M132 0v12m0 274v14M17 83V49h28m190 0h13v35m-2 124v30h-28M15 211v30h25"/></g>
+</svg>

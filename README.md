@@ -2,6 +2,8 @@
 
 **One main application: `jarvis.py`.** The original V1 and V2 features are integrated into this file. The separate `jarvis_v2.py` compatibility file has been removed.
 
+The [Holographic HUD guide](docs/HOLOGRAPHIC_HUD.md) covers Windows setup, themes, voice, credentials, and the files behind the dashboard.
+
 ## Features
 - Redesigned professional dark HUD: deep navy panels, restrained teal/blue accents, refined typography, consistent borders, a cleaner dashboard, animated reactor, loading splash, live clock/date, system telemetry, quick links and clear-chat button.
 - The command dashboard brings live CPU, memory, GPU, and disk readings, API setup status, and open tasks into the HUD. Its reactor shows listening, thinking, playback, pause, and mute states. Click the center microphone to capture a command, or use the command field in the bottom dock. The dock also gives you pause, stop, mute, and fullscreen controls.

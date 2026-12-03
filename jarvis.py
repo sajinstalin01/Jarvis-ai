@@ -178,8 +178,9 @@ class _VoiceCommandRelay(QObject):
     log_requested = pyqtSignal(str)
     reminder_speech_requested = pyqtSignal(str)
     transcript_requested = pyqtSignal(str)
-    answer_requested = pyqtSignal(str, str, bool, int)
-    error_requested = pyqtSignal(str, bool, int)
+    answer_requested = pyqtSignal(str, str, bool, int, str, str)
+    error_requested = pyqtSignal(str, bool, int, str)
+    delta_requested = pyqtSignal(str, str, int, str, bool)
     confirmation_ready = pyqtSignal(str)
     remote_action_requested = pyqtSignal(str)
     workflow_tick_requested = pyqtSignal()
@@ -218,6 +219,7 @@ class JarvisBridge:
         self._voice_relay.error_requested.connect(
             self._ai_error_on_ui, Qt.ConnectionType.QueuedConnection
         )
+        self._voice_relay.delta_requested.connect(self._ai_delta_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.command_requested.connect(
             self.handle_command, Qt.ConnectionType.QueuedConnection
         )
@@ -232,10 +234,14 @@ class JarvisBridge:
         self._voice_relay.remote_action_requested.connect(self._remote_action_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice = VoiceController(self._voice_transcript, self._voice_status,
                                       review_required=True, on_level=self.ui.set_audio_level,
-                                      on_activity=self.ui.set_voice_activity)
+                                      on_activity=self.ui.set_voice_activity, on_frame=self.ui.set_audio_frame)
         self._voice.on_confirmation = self._voice_relay.confirmation_ready.emit
         self._commands_paused = False
         self._command_generation = 0
+        self._request_index = 0
+        self._ai_pending = {}
+        self._ai_cancel = threading.Event()
+        self.ui._win.chat_workspace.attach_store(self.store)
         self._deferred_work = []
         self._spoken_dialog = None
         self._voice_command_depth = 0
@@ -255,6 +261,8 @@ class JarvisBridge:
         self.ui.wake_get_state = self._wake_state
         self.ui._win.on_mute_changed = self._voice.set_muted
         self.ui._win.on_voice_preview = self._voice.preview
+        self.ui._win.on_voice_catalog = lambda: self._voice.available_voices
+        self.ui._win.on_cancel_listening = self._voice.cancel_capture
         self.ui._win.on_input_test = self._voice.test_microphone
         self.ui._win.memory_store = self.store
         self.ui._win.remote_devices = self.remote.devices
@@ -264,6 +272,12 @@ class JarvisBridge:
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
         self.ui._win.dashboard_tasks = self._feature_hub.dashboard_tasks
         self.ui._win._dashboard.refresh()
+        self.ui._win._dashboard.boot_status('memory', 'Memory database loaded')
+        if self.app_control.permissions.has("app_list"):
+            self.ui._win._dashboard.scan_dock()
+        if any(get_api_keys(provider) for provider in ("groq", "gemini", "openai", "elevenlabs")):
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(250, self.ui._win._dashboard.check_providers)
         self.ui.on_audio_device_change = self._voice.refresh_devices
         self.ui.get_plugins = self._feature_hub.plugin_ui_list
         self.ui.get_plugin_settings = self._feature_hub.plugin_settings
@@ -278,7 +292,7 @@ class JarvisBridge:
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
         self.ui.write_log("SYS: PyQt6 HUD connected to Groq/Gemini, local memory, app launcher and PC controls.")
-        if not any(get_api_keys(provider) for provider in ("groq", "gemini")):
+        if not any(get_api_keys(provider) for provider in ("groq", "gemini", "openai")):
             self.ui.write_log("SYS: Local commands are ready. Open Settings → API Keys to configure AI chat.")
 
     def _system_watch_tick(self):
@@ -325,6 +339,7 @@ class JarvisBridge:
 
     def _voice_status_on_ui(self, message):
         self.ui.write_log("VOICE: " + str(message))
+        self.ui._win._dashboard.note_voice_status(message)
         if message.startswith("Wake word disabled:"):
             self.ui._win._refresh_wake_btns()
         if message.startswith("Voice Chat stopped:"):
@@ -445,6 +460,12 @@ class JarvisBridge:
             text = "Commands and speech resumed."
         else:
             self._command_generation += 1
+            self._ai_cancel.set()
+            self._ai_cancel = threading.Event()
+            for request in self._ai_pending:
+                self.ui.task_event(request, "AI request", "cancelled")
+                self.ui._win.chat_workspace.finished(request)
+            self._ai_pending.clear()
             self._deferred_work.clear()
             if self._spoken_dialog:
                 self._spoken_dialog.reject()
@@ -493,6 +514,7 @@ class JarvisBridge:
         if self._reminder_stop.is_set():
             return
         self._reminder_stop.set()
+        self._ai_cancel.set()
         try:
             self._watch_timer.stop()
             if self.tray:
@@ -580,8 +602,8 @@ class JarvisBridge:
             self.ui.write_log("REMOTE: Could not start companion session — "+str(exc))
             return None
 
-    def _context(self, query=""):
-        rows = list(reversed(self.store.search_history("", limit=20)))
+    def _context(self, query="", conversation=None):
+        rows = list(reversed(self.store.search_history("", limit=20, conversation=conversation)))
         context = []
         for row in rows:
             speaker = str(row.get("speaker", "")).upper()
@@ -619,9 +641,9 @@ class JarvisBridge:
             pass
         return context[-16:], saved
 
-    def _remember_history(self, speaker, text):
+    def _remember_history(self, speaker, text, conversation="legacy"):
         try:
-            self.store.save_message(speaker, str(text)[:12000])
+            self.store.save_message(speaker, str(text)[:12000], conversation=conversation)
         except Exception:
             pass
 
@@ -863,6 +885,13 @@ class JarvisBridge:
                              args=(day, CALENDAR_COMMANDS[command], voice_turn, generation), daemon=True,
                              name="JarvisCalendarReport").start()
             return True
+        if command.startswith("workflow studio run "):
+            self.ui.set_state("EXECUTING")
+            name = prompt[len("workflow studio run "):].strip()
+            threading.Thread(target=self._run_manual_workflow,
+                             args=(name, voice_turn, generation, self._ai_cancel), daemon=True,
+                             name="JarvisWorkflow").start()
+            return True
         if command in {"remote devices", "paired devices"}:
             devices = self.remote.devices()
             overview = f"{sum(device['online'] for device in devices)} online · {len(devices)} paired"
@@ -870,14 +899,17 @@ class JarvisBridge:
                     for device in devices]
             self.ui.show_content("Remote devices", "\n".join([overview, *rows]))
             return False
-        self._remember_history("BOSS", prompt)
+        chat = self.ui._win.chat_workspace
+        conversation = chat.current
+        self._remember_history("BOSS", prompt, conversation)
+        chat.reload()
         try:
             learned = learn_from_message(self.store, prompt)
             if learned:
                 self.ui.write_log("MEMORY: " + learned)
         except Exception as memory_error:
             self.ui.write_log(f"MEMORY: automatic learning skipped ({type(memory_error).__name__}).")
-        self.ui.set_state("THINKING")
+        self.ui.set_state("EXECUTING")
         async_started = False
         try:
             # Local PC actions may show dialogs or create Qt widgets, so run them
@@ -893,12 +925,22 @@ class JarvisBridge:
                         self.store.record_action(category,outcome)
                 except Exception:
                     pass
-                self._remember_history("JARVIS", local)
+                self._remember_history("JARVIS", local, conversation)
+                chat.refresh_sessions()
+                chat.reload()
                 self._log_answer(local)
                 return
+            self._request_index += 1
+            request = f"ai-{self._request_index}"
+            self._ai_pending[request] = conversation
+            self.ui.set_state("THINKING")
+            self.ui.task_event(request, "AI request", "running", "Use Stop to cancel the response.")
+            chat.stream(request, conversation, "", True)
+            preferences = self.ui._win._dashboard.preferences
             threading.Thread(
                 target=self._generate_response_worker,
-                args=(prompt, voice_turn, generation),
+                args=(prompt, voice_turn, generation, request, conversation, self._ai_cancel,
+                      preferences.address, preferences.style),
                 daemon=True,
                 name="JarvisAIResponse",
             ).start()
@@ -910,23 +952,46 @@ class JarvisBridge:
                 self.ui.set_state("LISTENING")
         return async_started
 
-    def _generate_response_worker(self, prompt, voice_turn, generation):
+    def _generate_response_worker(self, prompt, voice_turn, generation, request, conversation, cancel, address, style):
         """Perform provider I/O off-thread and return results through Qt signals."""
         try:
-            context, memories = self._context(prompt)
+            context, memories = self._context(prompt, conversation)
             primary, settings = selected_provider("llm")
             model = settings.get("model") or None
             answer, provider = generate_response(
                 prompt, context=context, saved_memories=memories, primary=primary,
                 groq_model=model if primary == "groq" else None,
                 gemini_model=model if primary == "gemini" else None,
+                openai_model=model if primary == "openai" else None,
                 timeout=20,
+                address=address, style=style, cancelled=cancel.is_set,
+                on_delta=lambda text, reset: self._voice_relay.delta_requested.emit(
+                    request, conversation, generation, text, reset,
+                ),
             )
-            self._voice_relay.answer_requested.emit(str(answer), str(provider or ""), voice_turn, generation)
+            if not cancel.is_set():
+                self._voice_relay.answer_requested.emit(
+                    str(answer), str(provider or ""), voice_turn, generation, request, conversation,
+                )
         except Exception as exc:
-            self._voice_relay.error_requested.emit(
-                f"{type(exc).__name__}: {exc}", voice_turn, generation
+            if not cancel.is_set():
+                self._voice_relay.error_requested.emit(
+                    f"{type(exc).__name__}: {exc}", voice_turn, generation, request,
+                )
+
+    def _run_manual_workflow(self, name, voice_turn, generation, cancel):
+        try:
+            report = self._feature_hub.workflow_run(name, cancelled=cancel.is_set)
+        except Exception as exc:
+            report = f"Workflow could not finish ({type(exc).__name__})."
+        if not cancel.is_set() and not self._reminder_stop.is_set():
+            self._voice_relay.report_requested.emit(
+                DesktopReport(f"Workflow · {name}", report, voice_turn, generation=generation)
             )
+
+    def _ai_delta_on_ui(self, request, conversation, generation, text, reset):
+        if generation == self._command_generation and request in self._ai_pending and not self._commands_paused:
+            self.ui._win.chat_workspace.stream(request, conversation, text, reset)
 
     def _ignore_or_defer(self, generation, callback, args):
         if generation is not None and generation != self._command_generation:
@@ -936,23 +1001,33 @@ class JarvisBridge:
             return True
         return False
 
-    def _ai_answer_on_ui(self, answer, provider, voice_turn, generation):
-        if self._ignore_or_defer(generation, self._ai_answer_on_ui, (answer, provider, voice_turn, generation)):
+    def _ai_answer_on_ui(self, answer, provider, voice_turn, generation, request="", conversation="legacy"):
+        if self._ignore_or_defer(generation, self._ai_answer_on_ui,
+                                 (answer, provider, voice_turn, generation, request, conversation)):
             return
         try:
-            self._remember_history("JARVIS", answer)
+            self._remember_history("JARVIS", answer, conversation)
+            if request:
+                self._ai_pending.pop(request, None)
+                self.ui.task_event(request, "AI request", "complete", provider)
+            self.ui._win.chat_workspace.finished(request)
             self._log_answer(str(answer), str(provider or ""))
-            self.ui.set_state("LISTENING")
+            self.ui.set_state("THINKING" if self._ai_pending else "LISTENING")
         finally:
             if voice_turn:
                 self._voice.finish_review()
 
-    def _ai_error_on_ui(self, message, voice_turn, generation):
-        if self._ignore_or_defer(generation, self._ai_error_on_ui, (message, voice_turn, generation)):
+    def _ai_error_on_ui(self, message, voice_turn, generation, request=""):
+        if self._ignore_or_defer(generation, self._ai_error_on_ui, (message, voice_turn, generation, request)):
             return
         try:
             self.ui.write_log("ERR: " + str(message))
-            self.ui.set_state("LISTENING")
+            if request:
+                conversation = self._ai_pending.pop(request, "legacy")
+                self._remember_history("JARVIS", str(message), conversation)
+                self.ui.task_event(request, "AI request", "failed", str(message))
+                self.ui._win.chat_workspace.finished(request)
+            self.ui.set_state("THINKING" if self._ai_pending else "OFFLINE" if "isn't configured" in message else "ERROR")
         finally:
             if voice_turn:
                 self._voice.finish_review()
@@ -1045,7 +1120,16 @@ def main():
         install_font_menu(ui._win, app)
     except Exception as exc:
         print(f"[Fonts] Font menu unavailable: {exc}")
+    ui._win._dashboard.show_startup()
+    app.processEvents()
     bridge = JarvisBridge(ui)
+    preferences = ui._win._dashboard.preferences
+    if preferences.startup_voice and not ui.muted:
+        hour = dt.datetime.now().hour
+        greeting = 'Good morning' if hour < 12 else 'Good afternoon' if hour < 18 else 'Good evening'
+        bridge._voice.speak(f'{greeting}, {preferences.address}. JARVIS is ready for local commands.')
+    if preferences.startup_sound:
+        threading.Thread(target=bridge._voice.startup_chime, daemon=True, name='JarvisStartupSound').start()
     from system_tray import install_system_tray
     bridge.tray = install_system_tray(ui._win, lambda: bridge.handle_command("briefing"),
                                       stop=lambda: bridge._apply_command_control("stop"), pause=bridge.toggle_pause)
@@ -1058,6 +1142,9 @@ def main():
     # Keep references alive for Qt's lifetime and clean up the local API.
     ui._bridge = bridge
     app.aboutToQuit.connect(bridge.shutdown)
+    app.aboutToQuit.connect(ui._win._dashboard._clock.stop)
+    app.aboutToQuit.connect(ui._win._screen_recording.stop)
+    app.aboutToQuit.connect(_ui_module._metrics._stop.set)
     ui.root.mainloop()
 
 if __name__ == "__main__":

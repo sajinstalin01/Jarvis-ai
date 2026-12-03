@@ -24,6 +24,9 @@ class FeatureHub:
             c.executescript("CREATE TABLE IF NOT EXISTS edges(id INTEGER PRIMARY KEY,src TEXT,rel TEXT,dst TEXT,UNIQUE(src,rel,dst)); CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,content TEXT,digest TEXT); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,action TEXT,result TEXT); CREATE TABLE IF NOT EXISTS timings(id INTEGER PRIMARY KEY,name TEXT,ms REAL); CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,due_at TEXT,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS workflow_runs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL); CREATE TABLE IF NOT EXISTS workflow_schedules(id INTEGER PRIMARY KEY, name TEXT NOT NULL, due_at TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);")
             columns={row[1] for row in c.execute("PRAGMA table_info(tasks)")}
             if "priority" not in columns: c.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+            schedule_columns = {row[1] for row in c.execute("PRAGMA table_info(workflow_schedules)")}
+            if "repeat_minutes" not in schedule_columns:
+                c.execute("ALTER TABLE workflow_schedules ADD COLUMN repeat_minutes INTEGER NOT NULL DEFAULT 0")
         self.file_manager = FileManager(audit=self.audit)
     @contextmanager
     def db(self, *, timeout=10):
@@ -87,6 +90,9 @@ class FeatureHub:
             if p.startswith("workflow studio cancel "): return self.workflow_cancel(s[23:].strip())
             if p.startswith("workflow studio add "): return self.workflow_add(s[20:].strip())
             if p.startswith("workflow studio run "): return self.workflow_run(s[20:].strip())
+            if p.startswith("workflow studio delete "): return self.workflow_set(s[23:].strip(), None)
+            if p.startswith("workflow studio enable "): return self.workflow_set(s[23:].strip(), True)
+            if p.startswith("workflow studio disable "): return self.workflow_set(s[24:].strip(), False)
             if p in {"plugins","plugins list","plugin sdk"}: return self.plugin_list()
             if p=="plugins validate": return self.plugin_validate()
             if p.startswith("plugin "):
@@ -436,38 +442,83 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
             d=json.loads(_read(self.workflow_file) or "{}"); return d if isinstance(d,dict) else {}
         except ValueError: return {}
     def workflow_list(self):
-        d=self._workflows(); return "\n".join(f"{k}: {'; '.join(v.get('steps',[]))}" for k,v in d.items()) or "No workflows saved."
+        return "\n".join(
+            f"{name} [{'Enabled' if entry.get('enabled', True) else 'Disabled'}]: {'; '.join(entry.get('steps', []))}"
+            for name, entry in self._workflows().items()
+        ) or "No workflows saved."
+
+    @staticmethod
+    def _is_workflow_step(step):
+        command = str(step).strip().casefold()
+        return command.startswith(("search ", "calculate ", "system info", "network inspect",
+                                   "files search ", "graph search ")) or command in {
+            "time", "date", "developer diagnostics",
+        }
+
     def workflow_add(self,arg):
         if ":" not in arg: return "Use workflow studio add <name>: time; calculate 2 + 2"
         name,tail=(x.strip() for x in arg.split(":",1)); steps=[x.strip() for x in tail.split(";") if x.strip()]
-        def safe(x):
-            p=x.casefold()
-            return p.startswith(("search ","calculate ","system info","network inspect","files search ","graph search ")) or p in {"time","date","developer diagnostics"}
-        if not name or len(name)>80 or not 1<=len(steps)<=20 or not all(safe(x) for x in steps): return "Only 1–20 validated read-only steps are allowed."
-        d=self._workflows(); d[name]={"steps":steps,"version":1,"updated_at":datetime.now().isoformat()}
+        if not name or len(name) > 80 or not 1 <= len(steps) <= 20 or not all(map(self._is_workflow_step, steps)):
+            return "Only 1–20 validated read-only steps are allowed."
+        d = self._workflows()
+        name = next((key for key in d if key.casefold() == name.casefold()), name)
+        enabled = d.get(name, {}).get("enabled", True)
+        d[name] = {"steps": steps, "version": 1, "updated_at": datetime.now().isoformat(), "enabled": enabled}
         self.workflow_file.write_text(json.dumps(d,indent=2),encoding="utf-8"); return f"Saved workflow {name} with {len(steps)} read-only steps."
-    def workflow_run(self,name):
+
+    def workflow_set(self, name, enabled):
+        data = self._workflows()
+        key = next((item for item in data if item.casefold() == name.casefold()), None)
+        if not key:
+            return "Workflow not found."
+        if enabled is None:
+            del data[key]
+        else:
+            data[key]["enabled"] = enabled
+        self.workflow_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        status = "deleted" if enabled is None else "enabled" if enabled else "disabled"
+        return f"Workflow '{key}' {status}."
+    def workflow_run(self, name, *, cancelled=lambda: False):
         workflows=self._workflows()
         w=next((v for k,v in workflows.items() if k.casefold()==name.casefold()),None)
         if not w: return "Workflow not found."
+        if not w.get("enabled", True):
+            return "Workflow is disabled."
         if not self.bridge: return "Workflow needs the active JARVIS bridge."
         out=[]
+        steps = w.get("steps", [])
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 20 or not all(map(self._is_workflow_step, steps)):
+            return "Workflow contains an unsupported step."
+        event = getattr(getattr(self.bridge, "ui", None), "task_event", None)
+        key = "workflow:" + name.casefold()
         try:
-            for s in w.get("steps",[]): out.append(str(self.bridge._local_command(s) or "No result"))
+            for index, step in enumerate(steps):
+                if cancelled():
+                    if event:
+                        event(key, name, "cancelled", f"Stopped after {index} of {len(steps)} steps")
+                    self.audit("workflow.run", f"{name}:cancelled")
+                    return "Workflow cancelled."
+                if event:
+                    event(key, name, "running", f"Step {index + 1} of {len(steps)}")
+                out.append(str(self.bridge._local_command(step) or "No result"))
             result="\n".join(out); outcome="completed"
         except Exception as exc:
             result="Workflow stopped safely: "+type(exc).__name__; outcome="failed"
         with self.db() as c: c.execute("INSERT INTO workflow_runs(name,at,outcome,summary) VALUES(?,?,?,?)",(w.get("name",name),datetime.now().isoformat(timespec="seconds"),outcome,result[:1000]))
         self.audit("workflow.run",f"{name}:{outcome}")
+        if event:
+            event(key, name, "complete" if outcome == "completed" else "failed", result[:400])
         return result
     def workflow_history(self,name=""):
         with self.db() as c:
             rows=c.execute("SELECT at,name,outcome,summary FROM workflow_runs WHERE (?='' OR name=? COLLATE NOCASE) ORDER BY id DESC LIMIT 20",(name,name)).fetchall()
         return "\n".join(f"{r['at']} · {r['name']} · {r['outcome']} · {r['summary'][:180]}" for r in rows) or "No workflow runs recorded."
     def workflow_schedule(self,arg):
-        m=re.fullmatch(r"(.+?)\s+in\s+(\d{1,5})\s+minutes?",arg,re.I)
-        if not m: return "Use workflow studio schedule <name> in <minutes> minutes."
-        name,minutes=m.group(1).strip(),int(m.group(2))
+        m = re.fullmatch(r"(.+?)\s+(in|every)\s+(\d{1,5})\s+minutes?", arg, re.I)
+        if not m:
+            return "Use workflow studio schedule <name> in <minutes> minutes or every <minutes> minutes."
+        name, minutes = m.group(1).strip(), int(m.group(3))
+        repeat = minutes if m.group(2).casefold() == "every" else 0
         if not 1<=minutes<=10080: return "Schedule delay must be from 1 minute to 7 days."
         workflows=self._workflows(); key=next((k for k in workflows if k.casefold()==name.casefold()),None)
         if key is None: return "Workflow not found."
@@ -476,25 +527,36 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
         if not steps or not all(safe(step) for step in steps): return "Scheduled workflows are limited to read-only local steps: time, date, calculate, system info, network inspect, files search and graph search."
         name=key
         due=(datetime.now().astimezone()+__import__("datetime").timedelta(minutes=minutes)).isoformat(timespec="seconds")
-        with self.db() as c: cur=c.execute("INSERT INTO workflow_schedules(name,due_at,enabled) VALUES(?,?,1)",(name,due))
+        with self.db() as c:
+            cur = c.execute("INSERT INTO workflow_schedules(name,due_at,enabled,repeat_minutes) VALUES(?,?,1,?)",
+                            (name, due, repeat))
         self.audit("workflow.schedule",f"id={cur.lastrowid}")
         return f"Scheduled workflow '{name}' for {due}. JARVIS must be running."
     def workflow_schedules(self):
-        with self.db() as c: rows=c.execute("SELECT id,name,due_at FROM workflow_schedules WHERE enabled=1 ORDER BY due_at LIMIT 50").fetchall()
-        return "\n".join(f"#{r['id']} · {r['name']} · {r['due_at']}" for r in rows) or "No scheduled workflows."
+        with self.db() as c:
+            rows = c.execute("SELECT id,name,due_at,repeat_minutes FROM workflow_schedules WHERE enabled=1 ORDER BY due_at LIMIT 50").fetchall()
+        return "\n".join(f"#{r['id']} · {r['name']} · {r['due_at']}"
+                         + (f" · every {r['repeat_minutes']} min" if r["repeat_minutes"] else "") for r in rows) or "No scheduled workflows."
     def workflow_cancel(self,arg):
         if not arg.isdigit(): return "Use workflow studio cancel <schedule-id>."
         with self.db() as c: cur=c.execute("UPDATE workflow_schedules SET enabled=0 WHERE id=? AND enabled=1",(int(arg),))
         return "Scheduled workflow cancelled." if cur.rowcount else "Scheduled workflow not found or already cancelled."
     def run_due_workflows(self):
+        from datetime import timedelta
         now=datetime.now().astimezone().isoformat(timespec="seconds")
         with self.db() as c:
-            rows=c.execute("SELECT id,name FROM workflow_schedules WHERE enabled=1 AND due_at<=? ORDER BY due_at LIMIT 10",(now,)).fetchall()
-            for r in rows: c.execute("UPDATE workflow_schedules SET enabled=0 WHERE id=?",(r["id"],))
+            rows = c.execute("SELECT id,name,repeat_minutes FROM workflow_schedules WHERE enabled=1 AND due_at<=? ORDER BY due_at LIMIT 10",
+                             (now,)).fetchall()
+            for row in rows:
+                if row["repeat_minutes"]:
+                    due = datetime.fromisoformat(now) + timedelta(minutes=row["repeat_minutes"])
+                    c.execute("UPDATE workflow_schedules SET due_at=? WHERE id=?", (due.isoformat(timespec="seconds"), row["id"]))
+                else:
+                    c.execute("UPDATE workflow_schedules SET enabled=0 WHERE id=?", (row["id"],))
         for r in rows:
             result=self.workflow_run(r["name"])
             if self.bridge and hasattr(self.bridge,"_voice_relay"):
-                self.bridge._voice_relay.log_requested.emit("WORKFLOW: scheduled '"+r["name"]+"' completed")
+                self.bridge._voice_relay.log_requested.emit(f"WORKFLOW: {r['name']} · {result[:350]}")
         return len(rows)
     def plugin_list(self):
         rows = self.plugin_ui_list()

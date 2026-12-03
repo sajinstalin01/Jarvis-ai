@@ -57,6 +57,9 @@ from PyQt6.QtWidgets import (
 
 from command_dashboard import CommandDashboard, label, panel
 from hud_graphics import icon as hud_icon, paint_reactor
+from hud_services import detailed_metrics
+from hud_recording import ScreenRecording
+from hud_chat import ChatWorkspace
 
 try:
     from core.avatar import HoloAvatar
@@ -257,7 +260,10 @@ class _SysMetrics:
         self.tmp  = -1.0  
         self._lock = threading.Lock()
         self._last_net = psutil.net_io_counters()
-        self._last_net_t = time.time()
+        self._last_net_t = time.monotonic()
+        self._last_disk_sample = None
+        self._extra = {}
+        self._stop = threading.Event()
         self._running = True
         # Probe caches — GPU (NVML) and temperature (WMI) are the expensive
         # queries; initialise their handles once and reuse them instead of
@@ -273,28 +279,23 @@ class _SysMetrics:
         t.start()
 
     def _loop(self):
-        while self._running:
+        while not self._stop.is_set():
             try:
                 self._update()
             except Exception:
                 pass
-            time.sleep(2.0)
+            self._stop.wait(2.0)
 
     def _update(self):
         cpu = psutil.cpu_percent(interval=None)
         mem = psutil.virtual_memory().percent
 
-        nc  = psutil.net_io_counters()
-        now = time.time()
-        dt  = now - self._last_net_t
-        if dt > 0:
-            sent = (nc.bytes_sent - self._last_net.bytes_sent) / dt
-            recv = (nc.bytes_recv - self._last_net.bytes_recv) / dt
-            net  = (sent + recv) / (1024 * 1024)
-        else:
-            net = 0.0
-        self._last_net   = nc
+        now = time.monotonic()
+        extra, self._last_disk_sample, self._last_net = detailed_metrics(
+            self._last_disk_sample, self._last_net, now - self._last_net_t,
+        )
         self._last_net_t = now
+        net = ((extra["download"] or 0) + (extra["upload"] or 0)) / 1024 ** 2
 
         # GPU and temperature change slowly and are the most expensive probes
         # (NVML / WMI) — refresh them every 3rd cycle (~6 s) instead of every
@@ -303,6 +304,14 @@ class _SysMetrics:
         if self._slow_tick == 1:
             gpu = self._get_gpu()
             tmp = self._get_temp()
+            extra['running'] = tuple({(process.info['name'] or '').casefold()
+                                      for process in psutil.process_iter(['name'])})
+            if self._pynvml is not None and self._pynvml_h is not None:
+                try:
+                    extra['gpu_temp'] = self._pynvml.nvmlDeviceGetTemperature(self._pynvml_h, 0)
+                    extra['vram'] = self._pynvml.nvmlDeviceGetMemoryInfo(self._pynvml_h).used
+                except self._pynvml.NVMLError:
+                    pass
         else:
             gpu = self.gpu
             tmp = self.tmp
@@ -313,6 +322,7 @@ class _SysMetrics:
             self.net = net
             self.gpu = gpu
             self.tmp = tmp
+            self._extra.update(extra)
 
     def _get_gpu(self) -> float:
         # pynvml — subprocess-free; initialise once and reuse the handle.
@@ -397,6 +407,7 @@ class _SysMetrics:
                 "net": self.net,
                 "gpu": self.gpu,
                 "tmp": self.tmp,
+                **self._extra,
             }
 
 
@@ -431,6 +442,13 @@ class HudCanvas(QWidget):
         except Exception:
             self.hud_style = "core"
         self._core_phase = 0.0
+        self._accent = '#00E5FF'
+        self._particles = 12
+        self._frames = {}
+        self._shared_clock = False
+        self._paint_elapsed = 0.0
+        self._render_scale = 1.0
+        self._reactor_frame = QPixmap()
 
         self._tick       = 0
         self._step_t     = time.time()
@@ -455,6 +473,27 @@ class HudCanvas(QWidget):
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._tmr.start(16)
+
+    def advance(self, dt, speed, fps):
+        if not self._shared_clock:
+            self._tmr.stop()
+            self._shared_clock = True
+        if self.hud_style == "face" and self._avatar is not None:
+            if fps or self.speaking or self.state == "LISTENING":
+                self._step()
+            return
+        self._core_phase += dt * speed
+        self._live_amp *= .80
+        self._amp_disp += (self._live_amp - self._amp_disp) * .52
+        active = self.state in {"LISTENING", "THINKING", "PROCESSING", "SPEAKING", "EXECUTING"}
+        self._paint_elapsed += dt
+        render_rate = fps if active else min(fps, 12)
+        if not render_rate and not (self._frames or self._amp_disp > .012):
+            return
+        if self._paint_elapsed >= 0.96 / max(render_rate, 4) and self.isVisible():
+            self._paint_elapsed = 0.0
+            self._reactor_frame = QPixmap()
+            self.update()
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Turn the optional avatar toward content on the GUI thread."""
@@ -639,8 +678,22 @@ class HudCanvas(QWidget):
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
             return
         if self.hud_style != "face" or self._avatar is None:
-            paint_reactor(p, self.width(), self.height(), self.state,
-                          self._core_phase, self._amp_disp, self._assistant_name, C.PRI)
+            lane = 'output' if self.state == 'SPEAKING' else 'input' if self.state == 'LISTENING' else ''
+            upscale = self._render_scale < 1.0
+            key = (self.size(), self._render_scale, self.state, self._accent, self._assistant_name, self._particles)
+            if self._reactor_frame.isNull() or getattr(self, "_reactor_key", None) != key:
+                width = max(1, int(self.width() * self._render_scale))
+                height = max(1, int(self.height() * self._render_scale))
+                self._reactor_frame = QPixmap(width, height)
+                self._reactor_frame.fill(Qt.GlobalColor.transparent)
+                reactor = QPainter(self._reactor_frame)
+                paint_reactor(reactor, width, height, self.state, self._core_phase, self._amp_disp,
+                              self._assistant_name, self._accent, self._frames.get(lane), self._particles)
+                reactor.end()
+                self._reactor_key = key
+            if upscale:
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawPixmap(self.rect(), self._reactor_frame)
             p.end()
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -4022,6 +4075,8 @@ class MainWindow(QMainWindow):
     # Audio/animation callbacks may originate in speech workers. Queue all
     # QWidget/HudCanvas mutations back onto the Qt GUI thread.
     _audio_level_sig = pyqtSignal(float)
+    _audio_frame_sig = pyqtSignal(str, object)
+    _task_event_sig = pyqtSignal(str, str, str, str)
     _voice_activity_sig = pyqtSignal(str, str)
     _work_paused_sig = pyqtSignal(bool)
     _glance_sig = pyqtSignal(float, float, float)
@@ -4081,6 +4136,7 @@ class MainWindow(QMainWindow):
         self._muted            = False
         self._hud_command_state = "READY"
         self._hud_audio_states = {}
+        self.on_cancel_listening = None
         self._hud_work_paused = False
         self.dashboard_tasks = None
         self._current_file: str | None = None
@@ -4092,6 +4148,8 @@ class MainWindow(QMainWindow):
 
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(face_path, _display)
+        self.preferred_hud_style = self.hud.hud_style
+        self._screen_recording = ScreenRecording(self)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._content_panel = self._build_content_panel()
         self._quiz_panel = self._build_quiz_panel()
@@ -4297,6 +4355,8 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._log.append_log, Qt.ConnectionType.QueuedConnection)
         self._state_sig.connect(self._apply_state, Qt.ConnectionType.QueuedConnection)
         self._audio_level_sig.connect(self.hud.set_audio_level, Qt.ConnectionType.QueuedConnection)
+        self._audio_frame_sig.connect(self._apply_audio_frame, Qt.ConnectionType.QueuedConnection)
+        self._task_event_sig.connect(self._dashboard.task_event, Qt.ConnectionType.QueuedConnection)
         self._voice_activity_sig.connect(self._apply_voice_activity, Qt.ConnectionType.QueuedConnection)
         self._work_paused_sig.connect(self._apply_work_paused, Qt.ConnectionType.QueuedConnection)
         self._glance_sig.connect(self.hud.glance, Qt.ConnectionType.QueuedConnection)
@@ -4960,17 +5020,29 @@ class MainWindow(QMainWindow):
         self._fit_video()
 
     def _update_metrics(self):
-        snap = _metrics.snapshot()
-        try:
-            snap["disk"] = psutil.disk_usage(Path.home().anchor or "/").percent
-            snap["ram_gb"] = psutil.virtual_memory().total / 1024 ** 3
-        except (OSError, ValueError):
-            pass
-        self._dashboard.update_metrics(snap)
+        snapshot = _metrics.snapshot()
+        self._dashboard.update_metrics(snapshot)
+        if snapshot.get("ram_gb"):
+            self._dashboard.boot_status("hardware", "Hardware metrics sampled")
 
     def _tick_clock(self):
-        self._clock_lbl.setText(time.strftime("%I:%M %p").lstrip("0"))
-        self._date_lbl.setText(time.strftime("%a, %d %b %Y"))
+        twenty_four = self._dashboard.preferences.clock_24h
+        display = time.strftime("%H:%M" if twenty_four else "%I:%M %p")
+        self._clock_lbl.setText(display if twenty_four else display.lstrip("0"))
+        self._date_lbl.setText(time.strftime("%a, %d %b %Y · %Z"))
+
+    def _apply_audio_frame(self, channel, frame):
+        if frame is None:
+            self.hud._frames.pop(channel, None)
+        else:
+            self.hud._frames[channel] = frame
+
+    def _toggle_hud_recording(self):
+        self._screen_recording.toggle()
+
+    @staticmethod
+    def _clipboard_text():
+        return QApplication.clipboard().text()
 
     def _build_chat_workspace(self) -> QWidget:
         page = QWidget()
@@ -4979,7 +5051,8 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
         chat, chat_box = panel("AI Chat", "chat", emphasis=True)
         self._log = LogWidget()
-        chat_box.addWidget(self._log, 1)
+        self.chat_workspace = ChatWorkspace(self)
+        chat_box.addWidget(self.chat_workspace, 1)
         layout.addWidget(chat, 4)
 
         attachments, file_box = panel("Attachments", "folder")
@@ -4990,7 +5063,8 @@ class MainWindow(QMainWindow):
         self._file_hint = label("Drop a file here or click to browse.", 9)
         self._file_hint.setWordWrap(True)
         file_box.addWidget(self._file_hint)
-        file_box.addStretch(1)
+        file_box.addWidget(label("Activity", 10, bold=True))
+        file_box.addWidget(self._log, 1)
         layout.addWidget(attachments, 1)
         return page
 
@@ -6085,6 +6159,7 @@ class MainWindow(QMainWindow):
         want = "core" if get_hud_style() == "face" else "face"
         save_hud_style(want)
         try:
+            self.preferred_hud_style = want
             self.hud.hud_style = want
             self._dashboard.position_microphone()
             self.hud.update()
@@ -6527,6 +6602,13 @@ class MainWindow(QMainWindow):
     def _apply_state(self, state: str):
         self._hud_command_state = "READY" if state == "LISTENING" else state
         self._refresh_hud_state()
+        if state == "ERROR":
+            QTimer.singleShot(3200, self._reset_error_state)
+
+    def _reset_error_state(self):
+        if self._hud_command_state == "ERROR":
+            self._apply_state("READY")
+
 
     def _apply_voice_activity(self, channel: str, state: str):
         self._hud_audio_states[channel] = state
@@ -6554,6 +6636,7 @@ class MainWindow(QMainWindow):
                 state = output
         self.hud.state = state
         self.hud.speaking = state == "SPEAKING"
+        self.hud.update()
         self._dashboard.set_state(state)
 
     def _show_setup(self):
@@ -6582,6 +6665,7 @@ class MainWindow(QMainWindow):
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
+        self._dashboard.refresh()
         self._assistant_name = _read_full_config().get("assistant_name", "JARVIS") or "JARVIS"
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
@@ -6602,6 +6686,18 @@ class JarvisUI:
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         self._win.show()
+
+    def set_audio_frame(self, channel, frame):
+        try:
+            self._win._audio_frame_sig.emit(channel, frame)
+        except RuntimeError:
+            pass
+
+    def task_event(self, key, name, state, detail=''):
+        try:
+            self._win._task_event_sig.emit(str(key), name, state, detail)
+        except RuntimeError:
+            pass
 
     @property
     def muted(self) -> bool:

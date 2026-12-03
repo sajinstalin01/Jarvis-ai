@@ -1,6 +1,6 @@
 """Local multi-key registry and live health checks for JARVIS API integrations.
 
-Supported services are Groq and Gemini. Any number of keys may be
+Supported services are Groq, Gemini and ElevenLabs. Any number of keys may be
 configured per service. Secret values are
 never returned by status functions; only a masked suffix is shown.
 """
@@ -22,11 +22,13 @@ _CONFIG_LOCK = RLock()
 PROVIDERS = {
     "groq": {"title": "Groq", "env": "GROQ_API_KEY", "legacy": ("groq_api_key", "groq")},
     "gemini": {"title": "Gemini", "env": "GEMINI_API_KEY", "legacy": ("gemini_api_key", "gemini")},
+    "openai": {"title": "OpenAI", "env": "OPENAI_API_KEY", "legacy": ("openai_api_key",)},
+    "elevenlabs": {"title": "ElevenLabs", "env": "ELEVENLABS_API_KEY", "legacy": ("elevenlabs_api_key",)},
 }
 ALIASES = {
     "google": "gemini", "google gemini": "gemini", "genai": "gemini",
 }
-_KEY_VARIABLE = re.compile(r"(?:GROQ|GEMINI|GOOGLE)_API_KEY(?:S|_\d+)?$", re.I)
+_KEY_VARIABLE = re.compile(r"(?:GROQ|GEMINI|GOOGLE|OPENAI|ELEVENLABS)_API_KEY(?:S|_\d+)?$", re.I)
 
 
 def read_environment_file(path: Path) -> dict[str, str]:
@@ -134,7 +136,10 @@ def _values(value: Any) -> list[str]:
     result = []
     for item in value:
         if isinstance(item, str) and item.strip():
-            result.append(item.strip())
+            from core.windows_credentials import reveal
+            clear = reveal(item.strip())
+            if clear:
+                result.append(clear)
     return result
 
 
@@ -196,6 +201,8 @@ def saved_api_keys(provider: str) -> list[str]:
 
 def save_key_pools(pools: dict[str, list[str]]) -> None:
     """Replace selected local pools and carry forward every other setting."""
+    from core.windows_credentials import is_locked, protect
+
     with _CONFIG_LOCK:
         stored = _read_config().get("api_keys", {})
         saved = dict(stored) if isinstance(stored, dict) else {}
@@ -205,9 +212,12 @@ def save_key_pools(pools: dict[str, list[str]]) -> None:
             definition = PROVIDERS[name]
             base = definition["env"]
             for alias in (name, base, base.casefold(), base.lower() + "s"):
+                previous = saved.get(alias)
+                if isinstance(previous, list) and any(isinstance(item, str) and is_locked(item) for item in previous):
+                    raise OSError("The current Windows account cannot unlock all existing keys.")
                 saved.pop(alias, None)
             clean = (_clean_key(item) for item in keys if isinstance(item, str))
-            saved[name] = list(dict.fromkeys(item for item in clean if item))
+            saved[name] = [protect(item) for item in dict.fromkeys(item for item in clean if item)]
             for legacy in definition["legacy"]:
                 updates[legacy] = ""
         save_api_settings({"api_keys": saved, **updates})
@@ -284,6 +294,16 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
                 close = getattr(client, "close", None)
                 if callable(close):
                     close()
+        elif name == "openai":
+            from urllib.request import Request, urlopen
+            request = Request("https://api.openai.com/v1/models", headers={"Authorization": "Bearer " + key})
+            with urlopen(request, timeout=timeout) as response:
+                response.read(1024)
+        elif name == "elevenlabs":
+            from urllib.request import Request, urlopen
+            request = Request("https://api.elevenlabs.io/v2/voices?page_size=1", headers={"xi-api-key": key})
+            with urlopen(request, timeout=timeout) as response:
+                response.read(1024)
         return {"provider": title, "key": mask_api_key(key), "status": "VALID",
                 "detail": "Authenticated API request succeeded."}
     except Exception as exc:  # SDK/network error types differ by provider version.

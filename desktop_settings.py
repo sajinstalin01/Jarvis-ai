@@ -1,9 +1,12 @@
 """Desktop preferences and paginated Memory Brain."""
+import json
+from pathlib import Path
+from threading import Thread
 from urllib.parse import urlsplit
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
@@ -64,6 +67,7 @@ class DesktopPreferencesDialog(QDialog):
 
 
 class MemoryBrainDialog(QDialog):
+    completed = pyqtSignal(str, bool)
     PAGE_SIZE = 50
 
     def __init__(self, parent, store):
@@ -88,18 +92,30 @@ class MemoryBrainDialog(QDialog):
         self._items.currentItemChanged.connect(self._show_memory)
         layout.addWidget(self._items, 1)
         self._detail = QPlainTextEdit()
-        self._detail.setReadOnly(True)
+        self._detail.setPlaceholderText("Select a saved memory to view or edit it.")
         layout.addWidget(self._detail)
         row = QHBoxLayout()
         self._next = QPushButton("Load more")
         self._next.clicked.connect(self._load)
         remove = QPushButton("Forget selected")
         remove.clicked.connect(self._forget)
+        save = QPushButton("Save edit")
+        save.clicked.connect(self._edit)
+        export = QPushButton("Export")
+        export.clicked.connect(self._export)
+        import_file = QPushButton("Import")
+        import_file.clicked.connect(self._import)
+        health = QPushButton("Health check")
+        health.clicked.connect(lambda: self._background(lambda: "Database check: " + self._store.memory_database_health()))
         close = QPushButton("Close")
         close.clicked.connect(self.close)
-        for button in (self._next, remove, close):
+        for button in (self._next, save, remove, export, import_file, health, close):
             row.addWidget(button)
         layout.addLayout(row)
+        self._status = QLabel()
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+        self.completed.connect(self._completed)
         self._reset()
 
     def _reset(self):
@@ -107,7 +123,11 @@ class MemoryBrainDialog(QDialog):
         self._query = self._search.text().strip()
         self._items.clear()
         self._detail.clear()
-        self._count.setText(f"{self._store.memory_count():,} saved locally")
+        try:
+            size = f" · database {self._store.db_path.stat().st_size / 1024:,.0f} KB"
+        except OSError:
+            size = ""
+        self._count.setText(f"{self._store.memory_count():,} saved locally" + size)
         self._load()
 
     def _load(self):
@@ -133,3 +153,52 @@ class MemoryBrainDialog(QDialog):
                                 defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self._store.forget_memory(record["id"])
             self._reset()
+
+    def _edit(self):
+        current = self._items.currentItem()
+        text = self._detail.toPlainText().strip()
+        if current and text:
+            record = current.data(Qt.ItemDataRole.UserRole)
+            if self._store.update_memory(record["id"], text):
+                self._reset()
+                self._status.setText("Memory updated.")
+
+    def _export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export memory", "jarvis-memories.json", "JSON (*.json)")
+        if path:
+            def write():
+                data = self._store.export_memories()
+                Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                return f"Exported {len(data):,} memories."
+            self._background(write)
+
+    def _import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import memory", "", "JSON (*.json)")
+        if path:
+            def read():
+                source = Path(path)
+                if source.stat().st_size > 24 * 1024 * 1024:
+                    raise ValueError("Select a JSON file smaller than 24 MB.")
+                count = self._store.import_memories(json.loads(source.read_text(encoding="utf-8-sig")))
+                return f"Imported {count:,} new memories."
+            self._background(read)
+
+    def _background(self, operation):
+        self._status.setText("Working…")
+        def worker():
+            try:
+                message, success = operation(), True
+            except (OSError, ValueError) as exc:
+                message, success = str(exc), False
+            except Exception as exc:
+                message, success = f"Memory operation failed ({type(exc).__name__}).", False
+            try:
+                self.completed.emit(message, success)
+            except RuntimeError:
+                pass
+        Thread(target=worker, name="JarvisMemoryOperation", daemon=True).start()
+
+    def _completed(self, message, success):
+        if success:
+            self._reset()
+        self._status.setText(message)

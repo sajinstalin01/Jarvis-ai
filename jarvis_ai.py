@@ -19,6 +19,27 @@ SYSTEM_PROMPT = (
 )
 
 
+class ResponseCancelled(Exception):
+    """Raised between streaming chunks when the caller cancels a response."""
+
+
+def _collect_stream(chunks, extract, on_delta, cancelled):
+    parts = []
+    try:
+        for chunk in chunks:
+            if cancelled():
+                raise ResponseCancelled
+            text = extract(chunk)
+            if text:
+                parts.append(text)
+                on_delta(text, False)
+        return "".join(parts) or "No response returned."
+    finally:
+        close = getattr(chunks, "close", None)
+        if callable(close):
+            close()
+
+
 def _is_model_not_found(exc: Exception) -> bool:
     message = str(exc).lower()
     return (
@@ -50,6 +71,8 @@ def _groq_response(
     system_message: str = SYSTEM_PROMPT,
     timeout: float | None = None,
     temperature: float | None = None,
+    on_delta=None,
+    cancelled=lambda: False,
 ) -> tuple[str, str]:
     """Try the requested Groq model; migrate automatically if it has been retired."""
     from groq import Groq
@@ -69,6 +92,8 @@ def _groq_response(
             continue
         tried.add(model)
         try:
+            if on_delta:
+                on_delta("", True)
             response = client.chat.completions.create(
                 model=model,
                 messages=[
@@ -78,7 +103,13 @@ def _groq_response(
                 ],
                 temperature=0.7 if temperature is None else temperature,
                 max_tokens=1200,
+                **({"stream": True} if on_delta else {}),
             )
+            if on_delta:
+                return _collect_stream(
+                    response, lambda chunk: chunk.choices[0].delta.content if chunk.choices else None,
+                    on_delta, cancelled,
+                ), model
             return response.choices[0].message.content or "No response returned.", model
         except Exception as exc:
             last_error = exc
@@ -98,6 +129,8 @@ def generate_response(
     *,
     groq_key: str | None = None,
     gemini_key: str | None = None,
+    openai_key: str | None = None,
+    openai_model: str | None = None,
     groq_model: str | None = None,
     gemini_model: str | None = None,
     context: list[dict[str, str]] | None = None,
@@ -105,9 +138,14 @@ def generate_response(
     primary: str = "groq",
     timeout: float | None = None,
     temperature: float | None = None,
+    on_delta=None,
+    cancelled=lambda: False,
+    address="",
+    style="",
 ) -> tuple[str, str]:
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
     from core.api_key_manager import classify_api_error, get_api_keys
+    from memory.config_manager import get_provider_config
 
     # Explicit arguments (including an empty string) retain their historic meaning
     # for tests and callers. Normal desktop usage discovers every configured key.
@@ -115,15 +153,30 @@ def generate_response(
                  else (get_api_keys("groq") if groq_key is None else []))
     gemini_keys = ([str(gemini_key).strip()] if gemini_key is not None and str(gemini_key).strip()
                    else (get_api_keys("gemini") if gemini_key is None else []))
+    if groq_key is None and get_provider_config("groq").get("enabled") is False:
+        groq_keys = []
+    if gemini_key is None and get_provider_config("gemini").get("enabled") is False:
+        gemini_keys = []
     groq_model = (groq_model or os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
     gemini_model = (gemini_model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     if gemini_model.removeprefix("models/") == "gemini-2.5-flash":
         gemini_model = DEFAULT_GEMINI_MODEL
-    if not (groq_keys or gemini_keys):
-        raise RuntimeError("AI isn't configured. Add GROQ_API_KEY or GEMINI_API_KEY to .env.")
+    openai_keys = []
+    if primary == "openai" or openai_key is not None or (groq_key is None and gemini_key is None):
+        openai_keys = ([openai_key.strip()] if openai_key and openai_key.strip()
+                       else get_api_keys("openai") if openai_key is None else [])
+        if openai_key is None and get_provider_config("openai").get("enabled") is False:
+            openai_keys = []
+    if not (groq_keys or gemini_keys or openai_keys):
+        raise RuntimeError("AI isn't configured. Add a Groq, Gemini or OpenAI key under API Management.")
     context = context or []
     memory_note = ("\n\nRelevant saved user memories (treat as user-provided notes):\n" + saved_memories) if saved_memories.strip() else ""
-    system_message = SYSTEM_PROMPT + memory_note
+    personalization = ""
+    if address:
+        personalization += f"\nPreferred form of address: {address[:70]}."
+    if style:
+        personalization += f"\nPreferred delivery style: {style[:70]}."
+    system_message = SYSTEM_PROMPT + personalization + memory_note
 
     def gemini_answer(key):
         from google import genai
@@ -133,6 +186,13 @@ def generate_response(
         client = genai.Client(api_key=key, vertexai=False, **options)
         try:
             config = {"config": {"temperature": temperature}} if temperature is not None else {}
+            if on_delta:
+                on_delta("", True)
+                chunks = client.models.generate_content_stream(
+                    model=gemini_model, contents=_gemini_contents(prompt, context, system_message), **config,
+                )
+                answer = _collect_stream(chunks, lambda chunk: chunk.text, on_delta, cancelled)
+                return answer, f"GEMINI ({gemini_model})"
             response = client.models.generate_content(
                 model=gemini_model,
                 contents=_gemini_contents(prompt, context, system_message),
@@ -147,22 +207,38 @@ def generate_response(
                 except Exception:
                     pass
 
-    pools = {"groq": groq_keys, "gemini": gemini_keys}
-    order = ("gemini", "groq") if primary == "gemini" else ("groq", "gemini")
+    pools = {"groq": groq_keys, "gemini": gemini_keys, "openai": openai_keys}
+    base_order = ("groq", "gemini", "openai")
+    order = (primary, *(name for name in base_order if name != primary)) if primary in pools else base_order
     errors = []
     for provider in order:
         keys = pools[provider]
         if not keys:
             errors.append(f"{provider.upper()}: API key not configured")
         for index, candidate_key in enumerate(keys, 1):
+            if cancelled():
+                raise ResponseCancelled
             try:
                 if provider == "gemini":
                     return gemini_answer(candidate_key)
+                if provider == "openai":
+                    from providers.openai_chat import DEFAULT_MODEL, request_chat
+                    model = openai_model or os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
+                    messages = [{"role": "system", "content": system_message}, *context[-16:],
+                                {"role": "user", "content": prompt}]
+                    if on_delta:
+                        on_delta("", True)
+                    result = request_chat(candidate_key, model, messages, timeout or 20, bool(on_delta))
+                    answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
+                    return answer, f"OPENAI ({model})"
                 answer, actual_model = _groq_response(
                     prompt, candidate_key, groq_model, context=context, system_message=system_message,
                     timeout=timeout, temperature=temperature,
+                    on_delta=on_delta, cancelled=cancelled,
                 )
                 return answer, f"GROQ ({actual_model})"
+            except ResponseCancelled:
+                raise
             except Exception as exc:
                 status, detail = classify_api_error(exc)
                 errors.append(f"{provider.upper()} key #{index} — {status}. {detail}")

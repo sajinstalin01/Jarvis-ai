@@ -138,7 +138,7 @@ def open_input(device="", *, sample_rate=None, chunk_size=1024, use_default_if_m
         raise RuntimeError("Microphone capture needs PyAudio and PortAudio. Run the JARVIS setup script.") from exc
 
 
-def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, wait=None):
+def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, wait=None, on_pcm=None):
     with _portaudio() as audio:
         index = _resolve(audio, device, "output")
         fmt = audio.get_format_from_width(width)
@@ -168,8 +168,11 @@ def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, w
                     break
                 block = frames[start:start + step]
                 stream.write(block)
-                if on_level and width == 2:
-                    on_level(pcm_level(block))
+                if width == 2:
+                    if on_level:
+                        on_level(pcm_level(block))
+                    if on_pcm:
+                        on_pcm(block, rate, channels)
         finally:
             stream.close()
             if on_level:
@@ -181,14 +184,14 @@ def pcm_level(frames):
     return min(1.0, math.sqrt(sum(squares) / max(1, len(squares))) / 8192)
 
 
-def play_wave(source, device="", cancelled=lambda: False, on_level=None, *, wait=None):
+def play_wave(source, device="", cancelled=lambda: False, on_level=None, *, wait=None, on_pcm=None):
     if cancelled():
         return
     source = io.BytesIO(source) if isinstance(source, bytes) else str(source)
     with wave.open(source, "rb") as wav:
         frames = wav.readframes(wav.getnframes())
         _play_pcm(frames, wav.getframerate(), wav.getsampwidth(), wav.getnchannels(),
-                  device, cancelled, on_level, wait)
+                  device, cancelled, on_level, wait, on_pcm)
 
 
 def play_tone(device=""):

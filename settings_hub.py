@@ -84,19 +84,19 @@ class CalendarSettingsDialog(QDialog):
 class ApiKeysDialog(QDialog):
     def __init__(self, parent, check):
         super().__init__(parent)
-        from core.api_key_manager import saved_api_keys
+        from core.api_key_manager import PROVIDERS, saved_api_keys
 
         self.setWindowTitle("API Management")
         self.setMinimumWidth(500)
-        self._pools = {provider: saved_api_keys(provider) for provider in ("groq", "gemini")}
+        self._pools = {provider: saved_api_keys(provider) for provider in PROVIDERS}
         self._changed = set()
         form = QFormLayout(self)
         hint = QLabel("Add or remove local keys. Environment and .env keys are tried first.")
         hint.setWordWrap(True)
         form.addRow(hint)
         self._provider = QComboBox()
-        self._provider.addItem("Groq", "groq")
-        self._provider.addItem("Gemini", "gemini")
+        for name, definition in PROVIDERS.items():
+            self._provider.addItem(definition["title"], name)
         form.addRow("Provider", self._provider)
         self._keys = QListWidget()
         self._keys.setMinimumHeight(120)
@@ -111,7 +111,10 @@ class ApiKeysDialog(QDialog):
         add.clicked.connect(self._add)
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self._remove)
+        replace = QPushButton("Replace selected with entered key")
+        replace.clicked.connect(self._replace)
         row.addWidget(add)
+        row.addWidget(replace)
         row.addWidget(remove)
         form.addRow(row)
         self._error = QLabel()
@@ -140,6 +143,15 @@ class ApiKeysDialog(QDialog):
             self._pools[provider].append(key)
             self._changed.add(provider)
         self._refresh()
+
+    def _replace(self):
+        row = self._keys.currentRow()
+        key = self._entry.text().strip()
+        provider = self._provider.currentData()
+        if row >= 0 and key:
+            self._pools[provider][row] = key
+            self._changed.add(provider)
+            self._refresh()
 
     def _remove(self):
         row = self._keys.currentRow()
@@ -209,6 +221,34 @@ class EngineSettingsDialog(QDialog):
         self._voice.addItems(VOICES)
         self._voice.setCurrentText(get_provider_config("studio-tts").get("voice_id", VOICES[0]))
         form.addRow("Studio voice", self._voice)
+        system = get_provider_config("system-tts")
+        eleven = get_provider_config("elevenlabs-tts")
+        self._system_voice = QComboBox()
+        self._system_voice.setEditable(True)
+        self._system_voice.addItem("System default", "")
+        catalog = getattr(parent, "on_voice_catalog", None)
+        for name, voice_id in catalog() if catalog else ():
+            self._system_voice.addItem(name, voice_id)
+        saved_voice = system.get("voice_name", "")
+        if saved_voice:
+            match = self._system_voice.findData(saved_voice)
+            if match >= 0:
+                self._system_voice.setCurrentIndex(match)
+            else:
+                self._system_voice.setEditText(saved_voice)
+        form.addRow("Installed system voice", self._system_voice)
+        self._rate = QLineEdit(str(system.get("rate") or "172"))
+        self._volume = QLineEdit(str(system.get("volume") or "100"))
+        form.addRow("System speech speed · 90–280 WPM", self._rate)
+        form.addRow("System speech volume · 0–100", self._volume)
+        self._eleven_voice = QLineEdit(eleven.get("voice_id", ""))
+        self._eleven_model = QLineEdit(eleven.get("model", "eleven_multilingual_v2"))
+        form.addRow("Authorized ElevenLabs voice ID", self._eleven_voice)
+        form.addRow("ElevenLabs model", self._eleven_model)
+        self._llm_enabled = QCheckBox("Allow this AI provider")
+        self._llm_enabled.setChecked(self._get_settings(self._selectors["llm"].currentData()).get("enabled", True))
+        self._selectors["llm"].currentIndexChanged.connect(self._load_provider_enabled)
+        form.addRow(self._llm_enabled)
         self._speech_hint = QLabel(self)
         self._speech_hint.setWordWrap(True)
         form.addRow(self._speech_hint)
@@ -237,19 +277,34 @@ class EngineSettingsDialog(QDialog):
                    if studio else "The system voice uses your operating system’s default speakers.")
         self._speech_hint.setText(message)
 
+    def _load_provider_enabled(self):
+        provider = self._selectors["llm"].currentData()
+        self._llm_enabled.setEnabled(bool(provider))
+        self._llm_enabled.setChecked(self._get_settings(provider).get("enabled", True))
+
+    def _engine_configs(self):
+        selected = self._system_voice.currentText().strip()
+        current = self._system_voice.currentIndex()
+        if current >= 0 and selected == self._system_voice.itemText(current):
+            selected = self._system_voice.itemData(current) or ""
+        return {"studio-tts": self._studio_config(),
+                "system-tts": {"voice_name": selected, "rate": self._rate.text(), "volume": self._volume.text()},
+                "elevenlabs-tts": {"voice_id": self._eleven_voice.text().strip(), "model": self._eleven_model.text().strip()}}
+
     def _studio_config(self):
         return {**self._get_settings("studio-tts"), "voice_id": self._voice.currentText()}
 
     def _play_preview(self):
-        self._preview(self._selectors["tts"].currentData(), self._studio_config())
+        selected = self._selectors["tts"].currentData() or "system-tts"
+        self._preview(selected, self._engine_configs().get(selected, {}))
 
     def _save(self):
         from memory.config_manager import save_provider_selection
 
         pipeline = {kind: widget.currentData() for kind, widget in self._selectors.items()}
-        changes = {"studio-tts": self._studio_config()}
+        changes = self._engine_configs()
         if pipeline["llm"]:
-            changes[pipeline["llm"]] = {"model": self._model.text().strip()}
+            changes[pipeline["llm"]] = {"model": self._model.text().strip(), "enabled": self._llm_enabled.isChecked()}
         save_provider_selection(pipeline, changes)
         self.saved.emit()
         self.accept()

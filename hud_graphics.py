@@ -1,4 +1,6 @@
 """Native Qt artwork for the command dashboard and its animated reactor."""
+from collections import deque
+from functools import lru_cache
 from math import cos, pi, radians, sin
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
@@ -9,22 +11,30 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QFrame, QWidget
 
 
-INK = "#030a11"
-TEXT = "#e0f4ff"
-SOFT = "#a3c7db"
-CYAN = "#36d9ff"
+INK = "#02060D"
+TEXT = "#F0F8FF"
+SOFT = "#8BB8CE"
+CYAN = "#00E5FF"
 LINE = "#1b6078"
-RED = "#ff4e65"
+RED = "#FF304F"
+_PANEL_STYLE = (CYAN, 87, 65, False)
+
+
+def style_panels(accent, opacity, glow, flat=False):
+    global _PANEL_STYLE
+    _PANEL_STYLE = (accent, opacity, glow, flat)
 STATE_COLOURS = {
     "READY": CYAN, "LISTENING": "#48eaff", "THINKING": "#a291ff",
     "PROCESSING": "#a291ff", "SPEAKING": "#50f3cb", "PAUSED": "#ffbc63",
-    "MUTED": "#ff7184", "ERROR": "#ff596d", "INITIALISING": CYAN,
+    "MUTED": "#FF7184", "ERROR": RED, "INITIALISING": CYAN,
+    "EXECUTING": "#009DFF", "OFFLINE": "#64899F",
 }
 STATE_TEXT = {
     "READY": "Ready for a command", "LISTENING": "Listening…",
     "THINKING": "Thinking…", "PROCESSING": "Processing audio…",
     "SPEAKING": "Speaking…", "PAUSED": "Commands paused", "MUTED": "Microphone muted",
-    "ERROR": "Action interrupted", "INITIALISING": "Starting up…",
+    "ERROR": "Action failed", "INITIALISING": "Starting up…",
+    "EXECUTING": "Executing command…", "OFFLINE": "Offline · local controls ready",
 }
 
 
@@ -67,19 +77,21 @@ class Panel(QFrame):
         rect = QRectF(self.rect()).adjusted(1.5, 1.5, -2, -2)
         if rect.isEmpty():
             return
-        path = chamfer(rect, 11)
+        accent, opacity, glow, flat = _PANEL_STYLE
+        path = chamfer(rect, 3 if flat else 13)
+        alpha = round(opacity * 2.55)
         fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        fill.setColorAt(0, QColor(8, 27, 38, 224))
-        fill.setColorAt(.50, QColor(3, 12, 20, 228))
-        fill.setColorAt(1, QColor(4, 18, 29, 226))
+        fill.setColorAt(0, QColor(6, 23, 37, alpha))
+        fill.setColorAt(.50, QColor(3, 19, 34, min(255, alpha + 9)))
+        fill.setColorAt(1, QColor(4, 18, 29, alpha))
         border = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        border.setColorAt(0, QColor("#42d7f8" if self.emphasis else "#2990ad"))
+        border.setColorAt(0, QColor(accent if self.emphasis else "#2990ad"))
         border.setColorAt(.52, QColor("#164254"))
         border.setColorAt(.83, QColor("#203d53"))
         border.setColorAt(1, QColor(RED if self.emphasis else "#1a7190"))
         p.fillPath(path, fill)
-        if self.emphasis:
-            p.setPen(QPen(tint(CYAN, 26), 4))
+        if self.emphasis and not flat and glow:
+            p.setPen(QPen(tint(accent, round(glow * .56)), 4))
             p.drawPath(path)
         p.setPen(QPen(border, 1.15))
         p.drawPath(path)
@@ -96,6 +108,7 @@ class Gauge(QWidget):
         self.name = title
         self.colour = colour
         self.value = None
+        self.display = None
         self.setMinimumSize(52, 68)
 
     def set_value(self, value):
@@ -106,6 +119,17 @@ class Gauge(QWidget):
                             else f"{self.name} data unavailable")
             self.update()
 
+    def animate(self, dt, animated=True):
+        if self.value is None or self.display is None or not animated:
+            if self.display == self.value:
+                return
+            self.display = self.value
+        elif abs(self.display - self.value) > .03:
+            self.display += (self.value - self.display) * min(1, dt * 8)
+        else:
+            return
+        self.update()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -114,18 +138,63 @@ class Gauge(QWidget):
         ring = QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius)
         p.setPen(stroke(tint(self.colour, 45), 4))
         p.drawArc(ring, 18 * 16, 324 * 16)
-        if self.value is not None:
-            p.setPen(stroke(tint(self.colour, 54), 8))
-            p.drawArc(ring, 342 * 16, -round(324 * 16 * self.value / 100))
-            p.setPen(stroke(self.colour, 4))
-            p.drawArc(ring, 342 * 16, -round(324 * 16 * self.value / 100))
+        if self.display is not None:
+            colour = RED if self.display >= 94 else "#FFC107" if self.display >= 82 else self.colour
+            p.setPen(stroke(tint(colour, 54), 8))
+            p.drawArc(ring, 342 * 16, -round(324 * 16 * self.display / 100))
+            p.setPen(stroke(colour, 4))
+            p.drawArc(ring, 342 * 16, -round(324 * 16 * self.display / 100))
         p.setFont(font(8, True))
         p.setPen(QColor(SOFT))
         p.drawText(QRectF(0, center.y() - 15, self.width(), 14), Qt.AlignmentFlag.AlignCenter, self.name)
         p.setFont(font(12, True))
         p.setPen(QColor(TEXT))
-        value = f"{self.value:.0f}%" if self.value is not None else "—"
+        value = f"{self.display:.0f}%" if self.display is not None else "N/A"
         p.drawText(QRectF(0, center.y() - 1, self.width(), 21), Qt.AlignmentFlag.AlignCenter, value)
+
+
+class TelemetryGraph(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(148)
+        self.series = {key: deque(maxlen=60) for key in ("cpu", "mem", "gpu")}
+        self.setAccessibleName("Live CPU, RAM and GPU history")
+
+    def record(self, snapshot):
+        for key, series in self.series.items():
+            value = snapshot.get(key)
+            series.append(value if value is not None and value >= 0 else None)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect()).adjusted(8, 10, -8, -25)
+        p.fillRect(box, QColor("#020F1C"))
+        p.setPen(stroke("#214558", .75))
+        for index in range(5):
+            height = box.top() + box.height() * index / 4
+            p.drawLine(QPointF(box.left(), height), QPointF(box.right(), height))
+        for index, (key, caption, colour) in enumerate(
+            (("cpu", "CPU", "#00E5FF"), ("mem", "RAM", "#00FF88"), ("gpu", "GPU", "#A855F7"))
+        ):
+            trail = QPainterPath()
+            begin = True
+            points = self.series[key]
+            first = 60 - len(points)
+            for i, value in enumerate(points, first):
+                if value is None:
+                    begin = True
+                    continue
+                x = box.left() + box.width() * i / 59
+                y = box.bottom() - box.height() * value / 100
+                (trail.moveTo if begin else trail.lineTo)(x, y)
+                begin = False
+            p.setPen(stroke(colour, 1.5))
+            p.drawPath(trail)
+            p.setFont(font(8, True))
+            p.drawText(QRectF(12 + index * 62, box.bottom() + 4, 60, 15),
+                       Qt.AlignmentFlag.AlignLeft, caption)
 
 
 _ICON_LINES = {
@@ -198,12 +267,40 @@ def draw_icon(p, name, rect, colour=CYAN):
     p.restore()
 
 
+@lru_cache(maxsize=160)
 def icon(name, colour=CYAN):
     pixmap = QPixmap(48, 48)
     pixmap.fill(Qt.GlobalColor.transparent)
     p = QPainter(pixmap)
     draw_icon(p, name, QRectF(2, 2, 44, 44), colour)
     p.end()
+    return QIcon(pixmap)
+
+
+@lru_cache(maxsize=60)
+def nav_icon(name, colour=CYAN):
+    """Rasterize scale-independent sidebar line artwork once at high density."""
+    from PyQt6.QtCore import QByteArray
+    from PyQt6.QtSvg import QSvgRenderer
+    lines = _ICON_LINES.get(name, ())
+    if not lines:
+        return icon(name, colour)
+    extras = {
+        "mic": '<rect x="9" y="3" width="6" height="11" rx="3"/>',
+        "key": '<circle cx="14.5" cy="8.5" r="5.5"/>',
+    }
+    shape = "".join(
+        '<polyline points="' + " ".join(f"{x},{y}" for x, y in line) + '"/>' for line in lines
+    )
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+           f'stroke="{colour}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'
+           + shape + extras.get(name, "") + "</svg>")
+    graphic = QSvgRenderer(QByteArray(svg.encode()))
+    pixmap = QPixmap(72, 72)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    graphic.render(painter)
+    painter.end()
     return QIcon(pixmap)
 
 
@@ -234,7 +331,7 @@ def reactor_geometry(width, height):
     return radius, center_y, microphone_y
 
 
-def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN):
+def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN, frame=None, particles=12):
     """Paint the instrument at a normalized scale, including a live waveform."""
     state = state if state in STATE_COLOURS else "READY"
     active = STATE_COLOURS[state] if state != "READY" else accent
@@ -242,7 +339,7 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN):
     r, center_y, _ = reactor_geometry(width, height)
     if r <= 4:
         return
-    paused = state in {"MUTED", "PAUSED", "ERROR"}
+    paused = state in {"MUTED", "PAUSED"}
     phase = 0.0 if paused else phase
     p.save()
     p.translate(width / 2, center_y)
@@ -273,6 +370,20 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN):
     for start in (62, 237):
         _arc(p, 181, start - phase * 14, 42, "#60dfff", 3.2)
         _arc(p, 185, start - phase * 14, 48, "#176b90", .9)
+
+    beam_angle = (phase * 49 + 30) % 360
+    for index in range(12):
+        _arc(p, 176, beam_angle - index * 2.3, 3.4, tint(active, 56 - index * 4), 9)
+    p.setPen(stroke(tint(active, 94), .85))
+    p.drawLine(_point(108, beam_angle), _point(200, beam_angle))
+    for i in range(particles):
+        radius = 170 + (i * 13) % 29
+        dot = _point(radius, i * 137.5 - phase * (8 + i % 5))
+        p.setPen(stroke(tint(active, 54 + 47 * sin(i + phase * 2)), 1.7))
+        p.drawPoint(dot)
+    if state in {"THINKING", "PROCESSING", "EXECUTING", "LISTENING"}:
+        radius = 175 + 14 * ((phase * .85) % 1) if state == "LISTENING" else 100
+        _arc(p, radius, -phase * 74, 82, tint(active, 145 + audio * 46), 2.6)
 
     # Steel rings give the light bars physical depth.
     metal = QLinearGradient(QPointF(-130, -150), QPointF(125, 145))
@@ -339,7 +450,7 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN):
     p.drawText(QRectF(-98, -27, 196, 49), Qt.AlignmentFlag.AlignCenter, center_label)
     p.setFont(font(9.3, True, "Consolas"))
     p.setPen(QColor(active))
-    p.drawText(QRectF(-86, 27, 172, 20), Qt.AlignmentFlag.AlignCenter, state)
+    p.drawText(QRectF(-86, 23, 172, 20), Qt.AlignmentFlag.AlignCenter, "AI  ·  " + state)
 
     # Separate waveform wings use the same actual amplitude as the reactor.
     y = 245
@@ -348,10 +459,22 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN):
             distance = 43 + bar * 6.9
             envelope = sin(pi * (bar + 1) / 21)
             swing = abs(sin(bar * .84 - phase * 6.0)) if not paused else 0
-            peak = 2.0 + envelope * (3.5 + swing * 8 + audio * (19 + 17 * swing))
+            if frame:
+                _, waveform, bands = frame
+                peak = 1.6 + envelope * (abs(waveform[bar % len(waveform)]) * 36 + bands[bar % len(bands)] * 25)
+            else:
+                peak = 1.7 + envelope * (swing * 4 + audio * 18)
             p.setPen(stroke(tint(active, 115 + 125 * envelope), 1.3 if bar > 14 else 2.2))
             p.drawLine(QPointF(side * distance, y - peak), QPointF(side * distance, y + peak))
     for radius, alpha in ((37, 35), (33, 150), (30, 75)):
         p.setPen(stroke(tint(active, alpha + audio * 75), 1.3))
         p.drawEllipse(QRectF(-radius, y - radius, radius * 2, radius * 2))
+    if frame and frame[0] > .012:
+        _, _, bands = frame
+        for index, strength in enumerate(bands):
+            theta = 2 * pi * index / len(bands)
+            x, dy = cos(theta), sin(theta)
+            outer = 39 + 7 * strength
+            p.setPen(stroke(tint(active, 96 + strength * 150), 1.25))
+            p.drawLine(QPointF(x * 37, y + dy * 37), QPointF(x * outer, y + dy * outer))
     p.restore()

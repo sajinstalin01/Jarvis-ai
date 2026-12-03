@@ -19,9 +19,14 @@ _PROVIDERS = {
     for entry in (
         _declaration("google-stt", "stt", "Google speech recognition", False),
         _declaration("whisper", "stt", "Whisper (local)", True, Field("model", "Whisper model", "base")),
+        _declaration("openai", "llm", "OpenAI", False, Field("model", "OpenAI model")),
         _declaration("groq", "llm", "Groq first, Gemini fallback", False, Field("model", "Groq model")),
         _declaration("gemini", "llm", "Gemini first, Groq fallback", False, Field("model", "Gemini model")),
-        _declaration("system-tts", "tts", "System voice (local)", True),
+        _declaration("system-tts", "tts", "System voice (local)", True,
+                     Field("voice_name", "Installed voice (name or ID)"),
+                     Field("rate", "Words per minute", "172"), Field("volume", "Volume (0–100)", "100")),
+        _declaration("elevenlabs-tts", "tts", "ElevenLabs (authorized voice)", False,
+                     Field("voice_id", "Voice ID"), Field("model", "Speech model", "eleven_multilingual_v2")),
         _declaration("studio-tts", "tts", "Gemini Studio voice", False,
                      Field("voice_id", "Voice", "Orus", "choice", VOICES),
                      Field("model", "Speech model", "gemini-3.8-flash-lite-tts")),
@@ -52,9 +57,11 @@ def missing_fields(provider_id, config):
 
     if provider_id not in _PROVIDERS:
         return ["supported provider"]
-    key_provider = {"groq": "groq", "gemini": "gemini", "studio-tts": "gemini"}.get(provider_id)
+    key_provider = {"groq": "groq", "gemini": "gemini", "openai": "openai", "studio-tts": "gemini", "elevenlabs-tts": "elevenlabs"}.get(provider_id)
     if key_provider and not (str(config.get("api_key") or "").strip() or get_api_keys(key_provider)):
         return [key_provider.upper() + "_API_KEY"]
+    if provider_id == "elevenlabs-tts" and not str(config.get("voice_id") or "").strip():
+        return ["Voice ID"]
     return []
 
 
@@ -87,16 +94,16 @@ class ChatProvider:
             raise ValueError("No text to send to the provider.")
         key = str(self.config.get("api_key") or "").strip() or None
         model = str(self.config.get("model") or "").strip() or None
-        options = ({"groq_key": key, "gemini_key": "", "groq_model": model}
-                   if self.provider_id == "groq" else
-                   {"groq_key": "", "gemini_key": key, "gemini_model": model})
+        options = {"groq_key": "", "gemini_key": "", "openai_key": ""}
+        options[self.provider_id + "_key"] = key
+        options[self.provider_id + "_model"] = model
         answer, _ = generate_response(rendered[-1]["content"], context=rendered[:-1],
-                                      timeout=timeout, temperature=temperature, **options)
+                                      timeout=timeout, temperature=temperature, primary=self.provider_id, **options)
         return answer, []
 
 
 def build(provider_id, config):
-    if provider_id in {"groq", "gemini"}:
+    if provider_id in {"groq", "gemini", "openai"}:
         return ChatProvider(provider_id, dict(config))
     raise ValueError(f"No text chat adapter for {provider_id!r}.")
 

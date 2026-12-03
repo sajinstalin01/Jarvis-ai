@@ -14,6 +14,8 @@ from typing import Callable
 
 from core.audio_devices import WAKE_CHIME, measure_input, open_input, pcm_level, play_wave
 from core.studio_speech import render_studio
+from core.elevenlabs_speech import render_elevenlabs
+from hud_audio import analyze_pcm
 from memory.config_manager import get_input_device, get_output_device
 from providers.registry import selected as selected_provider
 
@@ -61,10 +63,11 @@ class _CaptureCancelled(Exception):
 
 
 class _InterruptibleStream:
-    def __init__(self, stream, cancelled: threading.Event, on_level=None):
+    def __init__(self, stream, cancelled: threading.Event, on_level=None, on_pcm=None):
         self._stream = stream
         self._cancelled = cancelled
         self._on_level = on_level
+        self._on_pcm = on_pcm
 
     def read(self, size: int) -> bytes:
         if self._cancelled.is_set():
@@ -72,6 +75,8 @@ class _InterruptibleStream:
         data = self._stream.read(size)
         if self._on_level:
             self._on_level(pcm_level(data))
+        if self._on_pcm:
+            self._on_pcm(data)
         return data
 
 
@@ -114,13 +119,15 @@ class VoiceController:
     def __init__(self, on_result: Callable[[str], None],
                  on_status: Callable[[str], None] = lambda _s: None,
                  *, review_required: bool = False, on_level: Callable[[float], None] | None = None,
-                 on_activity: Callable[[str, str], None] | None = None):
+                 on_activity: Callable[[str, str], None] | None = None,
+                 on_frame: Callable[[str, object], None] | None = None):
         self.on_result = on_result
         self.on_confirmation = None
         self.on_status = on_status
         self._review_required = review_required
         self._on_level = on_level
         self._on_activity = on_activity
+        self._on_frame = on_frame
         self._activity_states = {}
         self._state = threading.Condition()
         self._microphone_lock = threading.Lock()
@@ -142,6 +149,7 @@ class VoiceController:
         self._tts_queue: queue.Queue = queue.Queue()
         self._closed = threading.Event()
         self._tts_ready = threading.Event()
+        self.available_voices = ()
         self._tts_thread = threading.Thread(target=self._tts_loop, daemon=True, name="JarvisTTSOwner")
         self._tts_thread.start()
 
@@ -278,6 +286,10 @@ class VoiceController:
         return not (self._closed.is_set() or self._muted or self._speaking or pending_review
                     or self._testing_microphone)
 
+    def _frame(self, channel, pcm, rate, channels):
+        if self._on_frame:
+            self._on_frame(channel, analyze_pcm(pcm, rate, channels))
+
     def _activity(self, channel: str, state: str) -> None:
         if self._on_activity and self._activity_states.get(channel) != state:
             self._activity_states[channel] = state
@@ -380,7 +392,10 @@ class VoiceController:
                 return
             with microphone as source:
                 original_stream = source.stream
-                source.stream = _InterruptibleStream(original_stream, self._cancel_capture, self._on_level)
+                source.stream = _InterruptibleStream(
+                    original_stream, self._cancel_capture, self._on_level,
+                    lambda data: self._frame('input', data, source.SAMPLE_RATE, 1),
+                )
                 self._activity("input", "LISTENING")
                 try:
                     if mode == "manual":
@@ -398,6 +413,8 @@ class VoiceController:
                     source.stream = original_stream
                     if self._on_level:
                         self._on_level(0.0)
+                    if self._on_frame:
+                        self._on_frame('input', None)
 
             if self._cancel_capture.is_set():
                 return
@@ -459,6 +476,12 @@ class VoiceController:
                 self._speaking = not self._speech_paused
                 self._tts_queue.put_nowait((message[:3000], self._speech_generation, selection))
 
+    def startup_chime(self):
+        try:
+            play_wave(WAKE_CHIME, get_output_device(), self._closed.is_set)
+        except (OSError, ImportError):
+            self._status("Startup chime unavailable on the selected output.")
+
     def preview(self, provider, config) -> None:
         if self._muted:
             self._status("Unmute JARVIS to hear the voice preview.")
@@ -500,7 +523,7 @@ class VoiceController:
             self._activity("output", "SPEAKING")
             return True
 
-    def _play_studio(self, text, config, generation) -> bool:
+    def _play_studio(self, text, config, generation, renderer=None) -> bool:
         with self._state:
             if self._speech_cancelled(generation):
                 return True
@@ -508,20 +531,41 @@ class VoiceController:
         self._activity("output", "PROCESSING")
         try:
             try:
-                audio = render_studio(text, config)
+                audio = (renderer or render_studio)(text, config)
             finally:
                 with self._state:
                     self._studio_fetching = False
             play_wave(audio, get_output_device(), lambda: self._speech_cancelled(generation), self._on_level,
-                      wait=lambda: self._wait_for_playback(generation))
+                      wait=lambda: self._wait_for_playback(generation),
+                      on_pcm=lambda data, rate, channels: self._frame('output', data, rate, channels))
+            if not self._speech_cancelled(generation):
+                self._status(("ElevenLabs" if renderer else "Studio") + " voice PCM playback complete.")
         except Exception as exc:
             if self._speech_cancelled(generation):
                 return True
             self._status(f"Studio voice unavailable ({type(exc).__name__}). Using the system voice.")
             return False
         finally:
+            if self._on_frame:
+                self._on_frame("output", None)
             self._activity("output", "READY")
         return True
+
+    @staticmethod
+    def _apply_system_voice(engine, config):
+        for key, target, low, high, scale in (("rate", "rate", 90, 280, 1), ("volume", "volume", 0, 100, .01)):
+            try:
+                if config.get(key):
+                    engine.setProperty(target, max(low, min(high, int(config[key]))) * scale)
+            except (ValueError, TypeError):
+                pass
+        voice = str(config.get("voice_name") or "").casefold().strip()
+        if voice:
+            match = next((entry for entry in engine.getProperty("voices") or () if
+                          voice in str(getattr(entry, "name", "")).casefold()
+                          or voice == str(getattr(entry, "id", "")).casefold()), None)
+            if match:
+                engine.setProperty("voice", match.id)
 
     def _tts_loop(self) -> None:
         engine = None
@@ -537,6 +581,8 @@ class VoiceController:
                 engine.setProperty("rate", max(125, min(210, rate)))
                 engine.setProperty("volume", 1.0)
                 voices = engine.getProperty("voices") or []
+                self.available_voices = tuple((str(v.name), str(v.id)) for v in voices
+                                              if getattr(v, "name", None) and getattr(v, "id", None))
                 requested = os.getenv("JARVIS_TTS_VOICE", "").strip().casefold()
                 selected = None
                 if requested:
@@ -603,13 +649,16 @@ class VoiceController:
                         message, generation, selection = item
                         if not self._speech_cancelled(generation):
                             provider, config = selection or selected_provider("tts")
-                            use_studio = provider == "studio-tts"
+                            use_studio = provider in {"studio-tts", "elevenlabs-tts"}
                             if not provider:
                                 use_studio = os.getenv("JARVIS_TTS_PROVIDER", "").strip().casefold() == "studio"
                             if use_studio:
                                 self._status("Preparing Studio voice…")
-                            played = use_studio and self._play_studio(message, config, generation)
+                            renderer = render_elevenlabs if provider == 'elevenlabs-tts' else None
+                            played = use_studio and self._play_studio(message, config, generation, renderer)
                             if not played and engine is not None and not self._speech_cancelled(generation):
+                                if provider == "system-tts":
+                                    self._apply_system_voice(engine, config)
                                 engine.say(message)
                                 local_item = (message, generation, ("system-tts", {}))
                 if engine is not None and loop_started:

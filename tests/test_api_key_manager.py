@@ -96,11 +96,9 @@ class ApiKeyManagerTests(unittest.TestCase):
             self.assertEqual(saved_api_keys("gemini"), ["second"])
             self.assertEqual(saved_api_keys("groq"), ["unrelated"])
 
-    def test_only_supported_ai_providers_are_registered(self):
-        from core.api_key_manager import PROVIDERS
-        self.assertEqual(set(PROVIDERS), {"groq", "gemini"})
-        with self.assertRaises(ValueError):
-            get_api_keys("elevenlabs", config={}, env={})
+    def test_elevenlabs_reads_its_own_credentials(self):
+        self.assertEqual(get_api_keys("elevenlabs", config={}, env={"ELEVENLABS_API_KEY": "voice-key"}), ["voice-key"])
+        self.assertEqual(get_api_keys("elevenlabs", config={}, env={"GEMINI_API_KEY": "text-key"}), [])
 
 
 if __name__ == "__main__":

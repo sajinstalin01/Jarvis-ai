@@ -1,18 +1,27 @@
 """Layout and interaction for the JARVIS command dashboard."""
 from datetime import datetime
 from sqlite3 import OperationalError
+from threading import Thread
+from time import monotonic
 from pathlib import Path
 import os
 import platform
 
-from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
+from PyQt6.QtCore import QEvent, QEasingCurve, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+    QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox,
+    QProgressBar, QPushButton, QScrollArea,
     QSizeGrip, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from hud_graphics import CYAN, RED, SOFT, TEXT, Panel, Gauge, STATE_COLOURS, STATE_TEXT, font, icon, reactor_geometry
+from hud_graphics import (
+    CYAN, RED, SOFT, TEXT, Panel, Gauge, TelemetryGraph, STATE_COLOURS, STATE_TEXT,
+    font, icon, nav_icon, reactor_geometry, style_panels,
+)
+from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
+from hud_preferences import HudPreferences, HudSettings
+from hud_services import check_connections, fetch_weather, provider_details
 
 
 _NAV = (
@@ -20,7 +29,7 @@ _NAV = (
     ("pc", "PC Control", "pc"), ("monitor", "System Monitor", "pulse"), ("tools", "Apps & Tools", "grid"),
     ("files", "File Manager", "folder"), ("automation", "Automation", "flow"),
     ("reminders", "Reminders", "bell"), ("memory", "Memory Brain", "memory"),
-    ("keys", "API Management", "key"), ("settings", "Settings", "settings"),
+    ("keys", "API Management", "key"), ("settings", "Settings", "settings"), ("about", "About", "pulse"),
 )
 
 
@@ -79,9 +88,68 @@ class TitlePanel(Panel):
 
 
 class CommandDashboard(QWidget):
+    connection_results = pyqtSignal(object)
+    weather_results = pyqtSignal(str, object)
+    installed_apps = pyqtSignal(object)
+
+    _ACTIONS = (
+        ("apps", "Apps", "Open application", "grid", ""),
+        ("web", "Web", "Open website", "globe", ""),
+        ("files", "Files", "Find files", "search", ""),
+        ("screenshot", "Capture", "Take screenshot", "shot", "pc screenshot"),
+        ("record", "Record", "Screen recording", "shot", ""),
+        ("display", "Settings", "Display settings", "settings", "pc settings display"),
+        ("shutdown", "Power", "Shut down", "power", "pc power shutdown"),
+        ("restart", "Restart", "Restart PC", "restart", "pc power restart"),
+        ("explorer", "Explorer", "Open File Explorer", "folder", "open explorer"),
+        ("taskmgr", "Tasks", "Open Task Manager", "pulse", "open task manager"),
+        ("terminal", "Console", "Open Terminal", "pc", "open windows terminal"),
+        ("calc", "Calc", "Open Calculator", "grid", "open calculator"),
+        ("clipboard", "Clipboard", "Show clipboard", "folder", ""),
+        ("volume", "Volume", "Adjust speaker volume", "pulse", ""),
+        ("brightness", "Dimmer", "Adjust brightness", "settings", ""),
+        ("lock", "Lock", "Lock computer", "key", "pc power lock"),
+        ("sleep", "Sleep", "Sleep", "power", "pc power sleep"),
+    )
+    _DOCK = (
+        ("explorer", "File Explorer", "folder", "open explorer", "explorer.exe"),
+        ("edge", "Microsoft Edge", "globe", "open edge", "msedge.exe"),
+        ("chrome", "Google Chrome", "globe", "open chrome", "chrome.exe"),
+        ("code", "Visual Studio Code", "pc", "open vscode", "code.exe"),
+        ("youtube", "YouTube", "play", "open youtube", ""),
+        ("telegram", "Telegram", "chat", "open telegram", "telegram.exe"),
+        ("whatsapp", "WhatsApp", "chat", "open whatsapp", "whatsapp.exe"),
+        ("settings", "Windows Settings", "settings", "pc settings display", "systemsettings.exe"),
+        ("remote", "Remote Access", "remote", "", ""),
+        ("briefing", "Briefing", "bell", "briefing", ""),
+    )
+
+
     def __init__(self, window, backdrop: Path):
         super().__init__(window)
         self.window_owner = window
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.preferences = HudPreferences.load()
+        self.assets = backdrop.parent
+        self._scenery = Scenery(self.assets)
+        self._phase = 0.0
+        self._decor_dt = 0.0
+        self._boot = None
+        self._rail_collapsed = False
+        self._provider_rows = {}
+        self._provider_busy = False
+        self._provider_last = 0.0
+        self._weather_cache = {}
+        self._weather_pending = set()
+        self._event_lines = {}
+        self._discovered = set()
+        self._dock_running = ()
+        self._last_metrics = {}
+        self._clock = HudClock(window)
+        self._clock.frame.connect(self._animate)
+        self.connection_results.connect(self._apply_connection_results)
+        self.weather_results.connect(self._apply_weather)
+        self.installed_apps.connect(self._apply_installed)
         self._backdrop = QPixmap(str(backdrop))
         self._backdrop_scaled = QPixmap()
         self._backdrop_key = None
@@ -91,7 +159,7 @@ class CommandDashboard(QWidget):
         self._root = QVBoxLayout(self)
         self._root.setContentsMargins(12, 10, 12, 9)
         self._root.setSpacing(10)
-        self.setStyleSheet("""
+        self._visual_css = """
             QPushButton[hudTone] {
                 background: rgba(5, 25, 37, 218); color: #e0f4ff;
                 border: 1px solid #28647d; border-radius: 6px; padding: 3px 8px; text-align: center;
@@ -118,7 +186,7 @@ class CommandDashboard(QWidget):
             QToolButton[quickTile]:hover { background: #104157; border-color: #4ad9f7; }
             QToolButton[quickTile][critical="true"] { background: #221720; border-color: #603244; }
             QToolButton[quickTile][critical="true"]:hover { background: #461b2b; border-color: #ed5972; }
-        """)
+        """
 
     def populate(self, stage, chat, composer):
         self._root.addWidget(self._build_header())
@@ -134,16 +202,18 @@ class CommandDashboard(QWidget):
         body.addWidget(self._stack, 1)
         self._root.addLayout(body, 1)
         self._root.addWidget(self._build_dock(composer))
+        self.apply_preferences(self.preferences)
         self.go("home")
         self.refresh()
         timer = QTimer(self)
         timer.timeout.connect(self.refresh)
-        timer.start(8000)
+        timer.start(6000)
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#02080f"))
-        if not self._backdrop.isNull():
+        p.fillRect(self.rect(), QColor(self.preferences.colours[1]))
+        decorative = self.preferences.theme not in {"minimal", "classic", "custom"}
+        if decorative and self.preferences.earth and self.preferences.helmet and not self._backdrop.isNull():
             key = self.size()
             if key != self._backdrop_key:
                 self._backdrop_scaled = self._backdrop.scaled(key, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -157,6 +227,8 @@ class CommandDashboard(QWidget):
             shade.setColorAt(.63, QColor(2, 8, 13, 10))
             shade.setColorAt(1, QColor(2, 8, 13, 10))
             p.fillRect(self.rect(), shade)
+        if self._current_page == "home":
+            self._scenery.paint(p, self.rect(), self.preferences, self._phase, self.preferences.animation[1])
 
     def _build_header(self):
         win = self.window_owner
@@ -177,6 +249,14 @@ class CommandDashboard(QWidget):
         row.addLayout(brand)
         row.addStretch(1)
         self._top_tabs = QWidget()
+        self._top_indicator = QWidget(self._top_tabs)
+        self._top_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._top_indicator.hide()
+        self._top_routes = {}
+        self._nav_slide = QVariantAnimation(self)
+        self._nav_slide.setDuration(190)
+        self._nav_slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._nav_slide.valueChanged.connect(self._top_indicator.setGeometry)
         top = QHBoxLayout(self._top_tabs)
         top.setSpacing(5)
         top.setContentsMargins(0, 0, 0, 0)
@@ -186,6 +266,7 @@ class CommandDashboard(QWidget):
                 tab.setCheckable(True)
                 self._buttons.setdefault(key, []).append(tab)
                 top.addWidget(tab)
+                self._top_routes[key] = tab
         row.addWidget(self._top_tabs)
         row.addStretch(1)
         win._drawer_btn = button("", "settings", win._toggle_drawer, compact=True)
@@ -198,6 +279,10 @@ class CommandDashboard(QWidget):
         win._ctrl_btn.setToolTip("Controls")
         row.addWidget(win._ctrl_btn)
         row.addWidget(win._drawer_btn)
+        appearance = button("", "settings", self.open_preferences, compact=True)
+        appearance.setToolTip("HUD appearance and startup settings")
+        appearance.setAccessibleName("HUD appearance settings")
+        row.addWidget(appearance)
         for glyph, description, callback in (
             ("down", "Minimize", win.showMinimized),
             ("square", "Maximize or restore", lambda: win.showNormal() if win.isMaximized() else win.showMaximized()),
@@ -214,15 +299,20 @@ class CommandDashboard(QWidget):
         frame.setFixedWidth(169)
         box = QVBoxLayout(frame)
         box.setContentsMargins(10, 11, 10, 11)
-        box.setSpacing(7)
+        box.setSpacing(4)
         self._rail_buttons = []
+        fold = button("", "expand", self._toggle_rail, compact=True)
+        fold.setAccessibleName("Collapse or expand navigation")
+        fold.setToolTip("Collapse or expand navigation")
+        box.addWidget(fold)
         for key, title, symbol in _NAV:
             nav = button(title, symbol, lambda _, dest=key: self.go(dest), tone="nav", compact=True)
+            nav.setIcon(nav_icon(symbol, "#80EFFF"))
             nav.setCheckable(True)
-            nav.setMinimumHeight(33)
+            nav.setMinimumHeight(32)
             nav.setAccessibleName(title)
             nav.setToolTip(title)
-            self._rail_buttons.append((nav, title))
+            self._rail_buttons.append((nav, title, key))
             self._buttons.setdefault(key, []).append(nav)
             box.addWidget(nav)
         box.addStretch(1)
@@ -242,17 +332,24 @@ class CommandDashboard(QWidget):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(11)
         welcome = Panel(emphasis=True)
-        welcome_body = QVBoxLayout(welcome)
-        welcome_body.setContentsMargins(16, 14, 16, 15)
-        welcome_body.setSpacing(7)
-        self._greeting = label("Good evening.", 17, "#effaff", True)
+        welcome_frame = QHBoxLayout(welcome)
+        welcome_frame.setContentsMargins(9, 9, 12, 10)
+        self._portrait = Hologram(self.assets / "hologram-portrait.svg")
+        self._portrait.setFixedWidth(101)
+        welcome_frame.addWidget(self._portrait)
+        welcome_body = QVBoxLayout()
+        welcome_body.setSpacing(5)
+        self._greeting = label("", 16, TEXT, True)
         self._greeting.setWordWrap(True)
         welcome_body.addWidget(self._greeting)
-        hint = label("Use the microphone or type a command below.", 10, SOFT)
-        hint.setWordWrap(True)
-        welcome_body.addWidget(hint)
-        launch_chat = button("Open AI Chat", "chat", lambda: self.go("chat"), tone="accent", compact=True)
-        welcome_body.addWidget(launch_chat, 0, Qt.AlignmentFlag.AlignLeft)
+        self._greeting_name = label("I’m " + self.window_owner._assistant_name, 13, CYAN, True)
+        welcome_body.addWidget(self._greeting_name)
+        self._mode = label("Local controls ready", 9, SOFT)
+        self._mode.setWordWrap(True)
+        welcome_body.addWidget(self._mode)
+        self._greeting_wave = WaveStrip()
+        welcome_body.addWidget(self._greeting_wave)
+        welcome_frame.addLayout(welcome_body, 1)
         left_col.addWidget(welcome)
 
         monitor, stats = panel("System Monitor", "pulse")
@@ -272,36 +369,11 @@ class CommandDashboard(QWidget):
         stats.addWidget(self._network)
         left_col.addWidget(monitor)
 
-        actions, action_box = panel("Quick Actions", "grid", emphasis=True)
-        tiles = QGridLayout()
-        tiles.setSpacing(7)
-        quick = (
-            ("Apps", "Open app", "grid", self._open_app),
-            ("Web", "Open website", "globe", self._open_website),
-            ("Files", "Find files", "search", self._find),
-            ("Capture", "Take screenshot", "shot", lambda: self.command("pc screenshot")),
-            ("Audio", "Audio devices", "mic", self.window_owner._open_audio_devices),
-            ("Display", "Display settings", "settings", lambda: self.command("pc settings display")),
-            ("Power", "Shut down", "power", lambda: self.command("pc power shutdown")),
-            ("Restart", "Restart PC", "restart", lambda: self.command("pc power restart")),
-        )
-        for index, (caption, title, name, callback) in enumerate(quick):
-            tile = QToolButton()
-            tile.setProperty("quickTile", True)
-            tile.setProperty("critical", name == "power")
-            tile.setFont(font(7.6, True))
-            tile.setText(caption)
-            tile.setAccessibleName(title)
-            tile.setToolTip(title)
-            tile.setIcon(icon(name, RED if name == "power" else CYAN))
-            tile.setIconSize(QSize(22, 22))
-            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            tile.setCursor(Qt.CursorShape.PointingHandCursor)
-            tile.setMinimumHeight(66)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            tile.clicked.connect(callback)
-            tiles.addWidget(tile, index // 4, index % 4)
-        action_box.addLayout(tiles)
+        more = button("More", "grid", self.open_actions, compact=True)
+        actions, action_box = panel("Quick Actions", "grid", emphasis=True, action=more)
+        self._tiles = QGridLayout()
+        self._tiles.setSpacing(6)
+        action_box.addLayout(self._tiles)
         left_col.addWidget(actions)
         left_col.addStretch(1)
         columns.addWidget(left, 29)
@@ -337,22 +409,28 @@ class CommandDashboard(QWidget):
         self.window_owner._date_lbl = label("", 9.5, SOFT)
         time_box.addWidget(self.window_owner._clock_lbl)
         time_box.addWidget(self.window_owner._date_lbl)
+        self._weather = label("Weather unavailable", 8.5, SOFT)
+        self._weather.setWordWrap(True)
+        time_box.addWidget(self._weather)
         right_col.addWidget(clock)
 
         manage = button("Manage", "key", self.window_owner._open_api_key_settings, compact=True)
         models, model_box = panel("AI Models", "memory", emphasis=True, action=manage)
         self._providers = {}
-        for key, title in (("gemini", "Google Gemini"), ("groq", "Groq"), ("studio", "Studio Voice")):
+        for key, title in (("gemini", "Google Gemini"), ("groq", "Groq"), ("studio", "Studio Voice"),
+                           ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"), ("system", "Offline Voice")):
             row = QHBoxLayout()
             dot = label("●", 8, CYAN)
             row.addWidget(dot)
             provider_name = label(title, 10)
-            provider_name.setMinimumHeight(20)
+            provider_name.setMinimumHeight(16)
             row.addWidget(provider_name, 1)
             status = label("Checking", 8.2, SOFT)
             row.addWidget(status)
-            self._providers[key] = (dot, status)
+            self._providers[key] = (dot, status, provider_name)
             model_box.addLayout(row)
+        model_box.addWidget(button("Check connections", "pulse", self.check_providers, compact=True),
+                            0, Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(models)
 
         voice, voice_box = panel("Voice & Mode", "mic")
@@ -369,6 +447,15 @@ class CommandDashboard(QWidget):
         view = button("View", "bell", lambda: self.command("tasks list"), compact=True)
         tasks, tasks_box = panel("Current Tasks", "bell", action=view, emphasis=True)
         self._task_lines = []
+        self._active_task = label("", 9, CYAN)
+        self._active_task.setWordWrap(True)
+        tasks_box.addWidget(self._active_task)
+        self._active_task.hide()
+        self._task_progress = QProgressBar()
+        self._task_progress.setTextVisible(False)
+        self._task_progress.setFixedHeight(6)
+        self._task_progress.hide()
+        tasks_box.addWidget(self._task_progress)
         for _ in range(3):
             line = label("", 9.2, SOFT)
             line.setWordWrap(True)
@@ -377,7 +464,18 @@ class CommandDashboard(QWidget):
             self._task_lines.append(line)
         right_col.addWidget(tasks)
         right_col.addStretch(1)
-        columns.addWidget(right, 28)
+        side = QScrollArea()
+        side.setWidgetResizable(True)
+        side.setWidget(right)
+        right.setAutoFillBackground(False)
+        side.viewport().setAutoFillBackground(False)
+        side.setFrameShape(QScrollArea.Shape.NoFrame)
+        side.setObjectName("hudDetailScroll")
+        side.viewport().setObjectName("hudDetailViewport")
+        side.setStyleSheet("#hudDetailScroll, #hudDetailViewport {background:transparent;border:0}")
+        side.setMinimumWidth(222)
+        side.setMaximumWidth(380)
+        columns.addWidget(side, 28)
         return home
 
     def _build_dock(self, composer):
@@ -390,16 +488,12 @@ class CommandDashboard(QWidget):
         host.setToolTip(platform.platform())
         row.addWidget(host)
         row.addSpacing(5)
-        for name, glyph, callback in (
-            ("File Manager", "folder", lambda: self.go("files")),
-            ("Browser", "globe", lambda: self.command("open google", show_chat=False)),
-            ("Remote Access", "remote", win._open_remote),
-            ("Briefing", "bell", lambda: self.command("briefing", show_chat=False)),
-        ):
-            item = button("", glyph, callback, compact=True)
-            item.setAccessibleName(name)
-            item.setToolTip(name)
-            row.addWidget(item)
+        self._dock_items = QHBoxLayout()
+        self._dock_items.setSpacing(4)
+        row.addLayout(self._dock_items)
+        add = button("+", "grid", self._add_dock_shortcut, compact=True)
+        add.setToolTip("Pin, reorder, or remove dock shortcuts")
+        row.addWidget(add)
         row.addSpacing(4)
         row.addLayout(composer, 1)
         win._interrupt_btn = button("", "stop", win._do_interrupt, tone="danger", compact=True)
@@ -433,17 +527,84 @@ class CommandDashboard(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_boot", None):
+            self._boot.setGeometry(self.rect())
         if hasattr(self, "_top_tabs"):
-            wide = event.size().width() >= 1120
-            self._top_tabs.setVisible(wide)
-            self._rail.setFixedWidth(169 if wide else 55)
-            self._rail_credit.setVisible(wide)
-            for control, title in self._rail_buttons:
-                control.setText(title.replace("&", "&&") if wide else "")
+            self._resize_navigation()
+
+    def _resize_navigation(self):
+        wide = self.width() >= 1170
+        expanded = self.width() >= 1090 and not self._rail_collapsed
+        self._top_tabs.setVisible(wide)
+        self._rail.setFixedWidth(169 if expanded else 57)
+        self._dock_compact()
+        self._rail_credit.setVisible(expanded)
+        for control, title, key in self._rail_buttons:
+            control.setText(title.replace("&", "&&") if expanded else "")
+            control.setVisible(key not in self.preferences.hidden)
+        QTimer.singleShot(0, lambda: self._select_top(self._current_page, animate=False))
+
+    def _select_top(self, page, animate=True):
+        target = self._top_routes.get(page)
+        shown = bool(target and self._top_tabs.isVisible())
+        self._top_indicator.setVisible(shown)
+        if not shown:
+            return
+        bounds = QRect(target.x() + 8, target.geometry().bottom() - 1, max(2, target.width() - 16), 2)
+        self._nav_slide.stop()
+        if animate and self.preferences.animation[0] and self._top_indicator.height() == 2:
+            self._nav_slide.setStartValue(self._top_indicator.geometry())
+            self._nav_slide.setEndValue(bounds)
+            self._nav_slide.start()
+        else:
+            self._top_indicator.setGeometry(bounds)
+        self._top_indicator.raise_()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.window_owner.isMaximized() and not self.window_owner.isFullScreen():
+            x, y = event.position().x(), event.position().y()
+            edges = Qt.Edge(0)
+            if x < 8:
+                edges |= Qt.Edge.LeftEdge
+            elif x > self.width() - 8:
+                edges |= Qt.Edge.RightEdge
+            if y < 8:
+                edges |= Qt.Edge.TopEdge
+            elif y > self.height() - 8:
+                edges |= Qt.Edge.BottomEdge
+            handle = self.window_owner.windowHandle()
+            if edges and handle and handle.startSystemResize(edges):
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def _toggle_rail(self):
+        self._rail_collapsed = not self._rail_collapsed
+        self._resize_navigation()
 
     def eventFilter(self, target, event):
-        if target is getattr(self, "_hud", None) and event.type() == QEvent.Type.Resize:
-            self.position_microphone()
+        if target is getattr(self, "_hud", None):
+            if event.type() == QEvent.Type.Resize:
+                self.position_microphone()
+            elif event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                radius, y, _ = reactor_geometry(target.width(), target.height())
+                pos = event.position()
+                if (pos.x() - target.width() / 2) ** 2 + (pos.y() - y) ** 2 < radius ** 2:
+                    self._capture()
+                    return True
+        elif isinstance(target, QPushButton) and target.property("dockShortcut"):
+            if event.type() in {QEvent.Type.Enter, QEvent.Type.Leave} and self.preferences.animation[0]:
+                animation = target.property("hoverAnimation")
+                if animation is None:
+                    animation = QVariantAnimation(target)
+                    animation.setDuration(140)
+                    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+                    animation.valueChanged.connect(lambda size: target.setIconSize(QSize(size, size)))
+                    target.setProperty("hoverAnimation", animation)
+                animation.stop()
+                animation.setStartValue(target.iconSize().width())
+                animation.setEndValue(23 if event.type() == QEvent.Type.Enter else 17)
+                animation.start()
         return super().eventFilter(target, event)
 
     def position_microphone(self):
@@ -479,16 +640,16 @@ class CommandDashboard(QWidget):
 
     def go(self, page):
         win = self.window_owner
-        if page in {"memory", "keys", "settings"}:
-            {"memory": win._open_memory_panel, "keys": win._open_api_key_settings,
-             "settings": win._open_settings_hub}[page]()
-            return
+        previous = self._current_page
         if page not in self._pages:
             widget = self._workspace(page)
             self._pages[page] = widget
             self._stack.addWidget(widget)
         self._current_page = page
         self._stack.setCurrentWidget(self._pages[page])
+        self._select_top(page)
+        if previous != page and self.preferences.animation[0]:
+            fade(self._pages[page])
         for key, controls in self._buttons.items():
             for control in controls:
                 control.setChecked(key == page)
@@ -498,6 +659,18 @@ class CommandDashboard(QWidget):
     def _workspace(self, page):
         win = self.window_owner
         tabs = {
+            "about": (("JARVIS AI · Rolex Key", "reactor", lambda: QMessageBox.information(
+                self, "About JARVIS AI", "JARVIS AI · Rolex Key\nWindows desktop assistant")),),
+            "memory": (("Open Memory Core", "memory", win._open_memory_panel),
+                       ("Search conversation history", "search", lambda: self.go("chat"))),
+            "keys": (("Manage API key pools", "key", win._open_api_key_settings),
+                     ("Check connections", "pulse", self.check_providers),
+                     ("Set provider and model", "settings", win._open_providers)),
+            "settings": (("HUD appearance", "reactor", self.open_preferences),
+                         ("All JARVIS settings", "settings", win._open_settings_hub),
+                         ("Name and identity", "chat", win._open_customize),
+                         ("Desktop preferences", "pc", win._open_desktop_preferences),
+                         ("Font collections", "pulse", win._open_font_collection)),
             "voice": (
                 ("Listen once", "mic", self._capture), ("Audio devices", "settings", win._open_audio_devices),
                 ("Engine & voice", "pulse", win._open_providers), ("Voice chat", "chat", self._chat_toggle),
@@ -505,6 +678,10 @@ class CommandDashboard(QWidget):
                 ("Desktop preferences", "settings", win._open_desktop_preferences),
             ),
             "pc": (
+                ("Volume", "pulse", lambda: self._adjust("volume")),
+                ("Brightness", "settings", lambda: self._adjust("brightness")),
+                ("Mouse or keyboard", "pc", lambda: self._ask("PC input", "Example: mouse move 800 400", "pc ")),
+                ("Power controls", "power", self.open_actions),
                 ("System status", "pc", lambda: self.command("pc status")),
                 ("List windows", "pc", lambda: self.command("pc windows")),
                 ("Connected monitors", "pulse", lambda: self.command("pc monitors")),
@@ -532,6 +709,15 @@ class CommandDashboard(QWidget):
             "automation": (
                 ("Workflows", "flow", lambda: self.command("workflows")),
                 ("Workflow schedules", "flow", lambda: self.command("workflow studio schedules")),
+                ("Create workflow", "flow", lambda: self._ask("Create workflow", "Name: step one; step two", "workflow studio add ")),
+                ("Edit workflow", "flow", lambda: self._ask("Edit workflow", "Existing name: replacement steps", "workflow studio add ")),
+                ("Delete workflow", "power", self._delete_workflow),
+                ("Run workflow", "play", lambda: self._ask("Run workflow", "Workflow name", "workflow studio run ")),
+                ("Schedule workflow", "bell", lambda: self._ask("Schedule", "Name in 10 minutes or Name every 10 minutes", "workflow studio schedule ")),
+                ("Enable workflow", "play", lambda: self._ask("Enable workflow", "Workflow name", "workflow studio enable ")),
+                ("Disable workflow", "pause", lambda: self._ask("Disable workflow", "Workflow name", "workflow studio disable ")),
+                ("Cancel scheduled run", "stop", lambda: self._ask("Cancel workflow", "Schedule ID", "workflow studio cancel ")),
+                ("Execution history", "pulse", lambda: self.command("workflow studio history")),
                 ("Activity log", "pulse", lambda: self.command("activity log")),
                 ("Calendar settings", "bell", win._open_calendar_settings),
             ),
@@ -554,6 +740,18 @@ class CommandDashboard(QWidget):
             action.setMinimumHeight(49)
             grid.addWidget(action, index // 2, index % 2)
         inner.addLayout(grid)
+        if page == "monitor":
+            self._metric_detail = label("Sampling system metrics…", 10, SOFT)
+            self._metric_detail.setWordWrap(True)
+            self._metric_history = TelemetryGraph()
+            inner.addWidget(self._metric_history)
+            inner.addWidget(self._metric_detail)
+            self._write_metric_details()
+        if page == "reminders":
+            self._task_history = QListWidget()
+            self._task_history.setAccessibleName("Task execution history")
+            inner.addWidget(self._task_history)
+            self._update_task_history()
         layout.addWidget(frame)
         layout.addStretch(1)
         return view
@@ -586,7 +784,11 @@ class CommandDashboard(QWidget):
 
     def _capture(self):
         win = self.window_owner
-        if win.ptt_hold and not win._muted:
+        if win._muted:
+            return
+        if self._state == "LISTENING" and win.on_cancel_listening:
+            win.on_cancel_listening()
+        elif win.ptt_hold:
             win.ptt_hold(True)
 
     def _chat_toggle(self):
@@ -600,7 +802,10 @@ class CommandDashboard(QWidget):
         if hasattr(self, "_core_status"):
             self._core_status.setText(STATE_TEXT[state])
             self._core_status.setStyleSheet(f"color:{STATE_COLOURS[state]}; background:transparent;")
-            self._listen.setEnabled(state not in {"MUTED", "LISTENING", "PROCESSING", "SPEAKING"})
+            self._listen.setEnabled(state not in {"MUTED", "PROCESSING", "SPEAKING"})
+            self._listen.setAccessibleName("Cancel listening" if state == "LISTENING" else "Listen for a voice command")
+            if hasattr(self, "_mode"):
+                self._mode.setText(STATE_TEXT[state])
             self._style_microphone()
 
     def refresh_voice(self):
@@ -608,22 +813,21 @@ class CommandDashboard(QWidget):
         provider, settings = selected("tts")
         if not provider and os.getenv("JARVIS_TTS_PROVIDER", "").casefold() == "studio":
             provider = "studio-tts"
-        name = f"Studio voice · {settings.get('voice_id') or 'Gemini'}" if provider == "studio-tts" else "System voice"
+        names = {"studio-tts": "Studio voice", "elevenlabs-tts": "ElevenLabs", "system-tts": "System voice"}
+        voice = settings.get("voice_id") or settings.get("voice_name") or ""
+        name = names.get(provider, "System voice") + (f" · {voice}" if voice else "")
         self._engine.setText(name)
         callback = self.window_owner.voice_chat_enabled
         active = bool(callback and callback())
         self._voice_chat.setText("Stop chat" if active else "Start chat")
 
     def refresh(self):
-        from core.api_key_manager import get_api_keys
-
         now = datetime.now()
         greeting = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening"
-        self._greeting.setText(greeting)
-        for key, (dot, status) in self._providers.items():
-            configured = bool(get_api_keys("gemini" if key == "studio" else key))
-            status.setText("Configured" if configured else "Set up")
-            dot.setStyleSheet(f"background:transparent; color:{'#45e6ae' if configured else '#728898'};")
+        self._greeting.setText(greeting + (", " + self.preferences.address if self.preferences.address else "") + ".")
+        self._greeting_name.setText("I’m " + self.window_owner._assistant_name)
+        self._show_providers(provider_details())
+        self.refresh_weather()
         self.refresh_voice()
         task_provider = getattr(self.window_owner, "dashboard_tasks", None)
         try:
@@ -640,4 +844,417 @@ class CommandDashboard(QWidget):
             gauge.set_value(snapshot.get(name))
         ram = snapshot.get("ram_gb")
         self._hardware.setText(f"{platform.system()}  ·  {ram:.0f} GB RAM" if ram else platform.system())
-        self._network.setText(f"Network  {max(0, snapshot.get('net', 0) * 1024):,.0f} KB/s")
+        self._last_metrics = snapshot
+        link = snapshot.get("link") or "No active network link"
+        down, up = snapshot.get("download"), snapshot.get("upload")
+        rate = f" · ↓{down / 1024:.0f} ↑{up / 1024:.0f} KB/s" if down is not None and up is not None else ""
+        self._network.setText(link + rate)
+        self._network.setToolTip(link + rate)
+        self._write_metric_details()
+        self._update_dock_status(snapshot.get("running", ()))
+        if hasattr(self, "_metric_history"):
+            self._metric_history.record(snapshot)
+
+
+    def apply_preferences(self, preferences):
+        self.preferences = preferences
+        accent, _ = preferences.colours
+        style_panels(accent, preferences.opacity, preferences.glow,
+                     preferences.theme in {"classic", "minimal"})
+        self.setStyleSheet(self._visual_css.replace("#44c3e3", accent).replace("#52d9f3", accent))
+        self._top_indicator.setStyleSheet(f"background:{accent};border:0")
+        appearance_font = self.font()
+        appearance_font.setPointSize(preferences.font_size)
+        self.setFont(appearance_font)
+        for control in self.findChildren(QWidget):
+            if isinstance(control, (QLabel, QPushButton)):
+                base = control.property("hudBaseFont")
+                if base is None:
+                    base = control.font().pointSizeF()
+                    control.setProperty("hudBaseFont", base)
+                widget_font = control.font()
+                widget_font.setPointSizeF(max(7, base + preferences.font_size - 10))
+                control.setFont(widget_font)
+        self._portrait.accent = accent
+        self._greeting_wave.accent = accent
+        self._portrait.setVisible(preferences.theme != "minimal")
+        self._hud.hud_style = "face" if preferences.theme == "classic" else self.window_owner.preferred_hud_style
+        self._hud._accent = accent
+        self._hud._particles = preferences.animation[1]
+        self._hud._render_scale = {"Balanced": .77, "Low": .67, "Performance": .6}.get(preferences.quality, 1.0)
+        self._hud._tmr.stop()
+        self._hud._shared_clock = True
+        self._clock.configure(preferences.animation[0])
+        self._populate_tiles()
+        self._populate_dock()
+        self._resize_navigation()
+        self.position_microphone()
+        self.refresh()
+        self.update()
+
+    def open_preferences(self):
+        routes = [(key, name) for key, name, _ in _NAV if key not in {"home", "settings"}]
+        settings = HudSettings(self.preferences, routes, [(row[0], row[2]) for row in self._ACTIONS],
+                               [(row[0], row[1]) for row in self._dock_sources()], self)
+        settings.accepted.connect(lambda: self.apply_preferences(settings.preferences))
+        settings.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        settings.open()
+
+    def show_startup(self):
+        if self.preferences.startup and self.preferences.animation[0]:
+            self._boot = BootOverlay(self)
+            self._boot.dismissed.connect(self._dismiss_boot)
+            self.boot_status("desktop", "Dashboard assembled")
+
+    def boot_status(self, name, status):
+        if self._boot is not None:
+            self._boot.set_status(name, status)
+
+    def _dismiss_boot(self):
+        self._boot = None
+        if self.preferences.animation[0]:
+            fade(self._stack, 240)
+
+    def _animate(self, dt):
+        if self._boot:
+            self._boot.step(dt)
+        enabled, _ = self.preferences.animation
+        for gauge in self._gauges.values():
+            if gauge.isVisible():
+                gauge.animate(dt, animated=bool(enabled))
+        if self._current_page != "home" or not self.isVisible():
+            return
+        speed = {"LISTENING": 1.5, "THINKING": 2.2, "PROCESSING": 2.2, "SPEAKING": 1.38,
+                 "EXECUTING": 1.85, "OFFLINE": .25, "ERROR": .44, "PAUSED": 0.0, "MUTED": 0.0}
+        self._hud.advance(dt, speed.get(self._state, .62) * self.preferences.reactor_speed if enabled else 0, enabled)
+        lane = "output" if self._state == "SPEAKING" else "input" if self._state == "LISTENING" else ""
+        self._greeting_wave.update_frame(self._hud._frames.get(lane))
+        if not enabled:
+            return
+        self._phase += dt
+        self._decor_dt += dt
+        interval = .105 if self._state in {"LISTENING", "THINKING", "SPEAKING", "EXECUTING"} else .245
+        if self._decor_dt >= interval:
+            self._decor_dt = 0.0
+            self._portrait.phase = self._phase
+            self._portrait.update()
+            self.update(0, round(self.height() * .70), self.width(), round(self.height() * .30))
+            self.update(round(self.width() * .57), round(self.height() * .08),
+                        round(self.width() * .25), round(self.width() * .29))
+
+    def _run_action(self, key):
+        win = self.window_owner
+        callbacks = {
+            "apps": self._open_app, "web": self._open_website, "files": self._find,
+            "record": win._toggle_hud_recording,
+            "volume": lambda: self._adjust("volume"), "brightness": lambda: self._adjust("brightness"),
+            "clipboard": lambda: win._show_clipboard_panel(win._clipboard_text()),
+        }
+        if key in callbacks:
+            callbacks[key]()
+        else:
+            item = next(row for row in self._ACTIONS if row[0] == key)
+            self.command(item[4], show_chat=False)
+
+    def _adjust(self, control):
+        value, ok = QInputDialog.getInt(self, control.capitalize(), "Percentage", 50, 0, 100)
+        if ok:
+            self.command(f"pc {control} set {value}", show_chat=False)
+
+    def _delete_workflow(self):
+        name, ok = QInputDialog.getText(self, "Delete workflow", "Workflow name")
+        if ok and name.strip() and QMessageBox.question(self, "Delete workflow", f"Delete “{name.strip()}”?") == QMessageBox.StandardButton.Yes:
+            self.command("workflow studio delete " + name.strip())
+
+    def open_actions(self):
+        menu = QMenu(self)
+        for key, _, title, glyph, _ in self._ACTIONS:
+            action = menu.addAction(icon(glyph), title)
+            action.triggered.connect(lambda _, action_key=key: self._run_action(action_key))
+        menu.exec(self.mapToGlobal(self.rect().center()))
+
+    @staticmethod
+    def _clear_layout(layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+                item.widget().deleteLater()
+
+    def _populate_tiles(self):
+        self._clear_layout(self._tiles)
+        choices = self.preferences.actions or tuple(row[0] for row in self._ACTIONS[:8])
+        actions = {row[0]: row for row in self._ACTIONS}
+        for index, key in enumerate(key for key in choices[:8] if key in actions):
+            _, caption, title, glyph, _ = actions[key]
+            tile = QToolButton()
+            tile.setProperty("quickTile", True)
+            tile.setProperty("critical", glyph == "power")
+            tile.setFont(font(8, True))
+            tile.setText(caption)
+            tile.setAccessibleName(title)
+            tile.setToolTip(title)
+            tile.setIcon(icon(glyph, RED if glyph == "power" else CYAN))
+            tile.setIconSize(QSize(22, 22))
+            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            tile.setMinimumHeight(64)
+            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            tile.clicked.connect(lambda _, action=key: self._run_action(action))
+            self._tiles.addWidget(tile, index // 4, index % 4)
+
+    def _populate_dock(self):
+        self._clear_layout(self._dock_items)
+        self._dock_buttons = {}
+        choices = self.preferences.shortcuts or tuple(row[0] for row in self._DOCK[:8])
+        shortcuts = {row[0]: row for row in self._dock_sources()}
+        custom_icons = {key: image for key, _, _, image in self.preferences.custom_dock}
+        for key in choices:
+            if key not in shortcuts:
+                continue
+            _, title, glyph, command, process = shortcuts[key]
+            callback = (lambda _, cmd=command: self.command(cmd, show_chat=False)
+                        ) if command else self.window_owner._open_remote
+            item = button("", glyph, callback, compact=True)
+            if custom_icons.get(key) and Path(custom_icons[key]).is_file():
+                image = QIcon(custom_icons[key])
+                if not image.isNull():
+                    item.setIcon(image)
+            item.setToolTip(title)
+            item.setAccessibleName(title)
+            item.setFixedWidth(36)
+            item.setProperty("dockShortcut", True)
+            item.installEventFilter(self)
+            item.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            item.customContextMenuRequested.connect(lambda _, key=key: self._dock_menu(key))
+            self._dock_buttons[key] = (item, title, process)
+            self._dock_items.addWidget(item)
+
+    def _dock_sources(self):
+        return (*self._DOCK, *((key, title, "grid", "open " + target, "")
+                               for key, title, target, _ in self.preferences.custom_dock))
+
+    def _add_dock_shortcut(self):
+        from dataclasses import replace
+        from uuid import uuid4
+        target, ok = QInputDialog.getText(self, "Pin shortcut", "Installed application name or website address")
+        target = target.strip()
+        if not ok or not target or len(target) > 250:
+            return
+        title, ok = QInputDialog.getText(self, "Pin shortcut", "Dock label", text=target[:40])
+        if not ok or not title.strip():
+            return
+        image, _ = QFileDialog.getOpenFileName(self, "Choose icon (optional)", "",
+                                               "Icons and images (*.ico *.png *.svg *.jpg)")
+        key = "custom-" + uuid4().hex[:12]
+        data = self.preferences.custom_dock + ((key, title.strip()[:48], target, image),)
+        pins = (key, *self._dock_buttons)
+        settings = replace(self.preferences, shortcuts=pins, custom_dock=data[-30:])
+        settings.save()
+        self.apply_preferences(settings)
+
+    def _dock_menu(self, key):
+        from dataclasses import replace
+        widget, title, _ = self._dock_buttons[key]
+        menu = QMenu(self)
+        unpin = menu.addAction(f"Unpin {title}")
+        edit = menu.addAction("Edit dock shortcuts")
+        add = menu.addAction("Pin a custom shortcut")
+        selected = menu.exec(widget.mapToGlobal(widget.rect().bottomLeft()))
+        if selected == edit:
+            self.open_preferences()
+        elif selected == add:
+            self._add_dock_shortcut()
+        elif selected == unpin:
+            remaining = tuple(name for name in self._dock_buttons if name != key)
+            preferences = replace(self.preferences, shortcuts=remaining or ("-",))
+            preferences.save()
+            self.apply_preferences(preferences)
+
+    def _dock_compact(self):
+        if hasattr(self, "_dock_buttons"):
+            limit = 8 if self.width() >= 1060 else 6 if self.width() >= 920 else 4
+            for index, (widget, _, _) in enumerate(self._dock_buttons.values()):
+                widget.setVisible(index < limit)
+
+    def _update_dock_status(self, running):
+        self._dock_running = running
+        names = set(running)
+        for item, title, process in self._dock_buttons.values():
+            active = bool(process and process in names)
+            installed = any(title.casefold() in name for name in self._discovered)
+            item.setToolTip(f"{title} · Running" if active else f"{title} · Installed" if installed else title)
+            item.setStyleSheet("border-bottom:2px solid #00FF88" if active else "")
+
+    def scan_dock(self):
+        def worker():
+            from jarvis_legacy import _start_apps_index
+            try:
+                records = _start_apps_index()
+                self.installed_apps.emit(tuple(name.casefold() for name, _ in records))
+            except (OSError, RuntimeError):
+                pass
+        Thread(target=worker, name="JarvisDockDiscovery", daemon=True).start()
+
+    def _apply_installed(self, titles):
+        self._discovered = set(titles)
+        self._update_dock_status(self._dock_running)
+
+    def _write_metric_details(self):
+        snapshot = self._last_metrics
+        def fmt(key, units="", scale=1):
+            value = snapshot.get(key)
+            return f"{value / scale:,.1f}{units}" if isinstance(value, (int, float)) and value >= 0 else "N/A"
+
+        battery = snapshot.get("battery")
+        caption = f"{battery[0]:.0f}%{' · plugged in' if battery[1] else ''}" if battery else "N/A"
+        text = (f"CPU temperature {fmt('tmp', ' °C')}  ·  CPU {fmt('mhz', ' MHz')}\n"
+                f"GPU temperature {fmt('gpu_temp', ' °C')}  ·  VRAM {fmt('vram', ' GB', 1024 ** 3)}\n"
+                f"Disk ↓{fmt('read', ' MB/s', 1024 ** 2)}  ↑{fmt('write', ' MB/s', 1024 ** 2)}\n"
+                f"Battery {caption}  ·  Uptime {fmt('uptime', ' h', 3600)}  ·  Processes {fmt('processes')}")
+        self._hardware.setToolTip(text)
+        if hasattr(self, "_metric_detail"):
+            self._metric_detail.setText(text)
+        if any(snapshot.get(key, -1) is not None and snapshot.get(key, -1) >= 90 for key in ("tmp", "gpu_temp")):
+            size = snapshot.get("ram_gb")
+            self._hardware.setText(f"High temperature · {size:.0f} GB RAM" if size else "High temperature")
+            self._hardware.setStyleSheet("color:#FFC107;background:transparent")
+
+    def refresh_weather(self):
+        city = self.preferences.city
+        if not city:
+            self._weather.setText("Weather unavailable · set a city")
+            return
+        stamp, value = self._weather_cache.get(city, (0, None))
+        self._weather.setText(" · ".join(value) if value else f"{city} · Weather unavailable")
+        if city in self._weather_pending or (stamp and monotonic() - stamp < (900 if value else 120)):
+            return
+        self._weather_pending.add(city)
+
+        def worker():
+            try:
+                result = fetch_weather(city)
+            except (OSError, KeyError, TypeError, ValueError):
+                result = None
+            try:
+                self.weather_results.emit(city, result)
+            except RuntimeError:
+                pass
+
+        Thread(target=worker, name="JarvisWeather", daemon=True).start()
+
+    def _apply_weather(self, city, data):
+        self._weather_pending.discard(city)
+        self._weather_cache[city] = monotonic(), data
+        if city == self.preferences.city:
+            self.refresh_weather()
+
+    def check_providers(self):
+        if self._provider_busy:
+            return
+        self._provider_busy = True
+        self._show_providers(provider_details())
+
+        def worker():
+            try:
+                results = check_connections()
+            except Exception:
+                results = {}
+            try:
+                self.connection_results.emit(results)
+            except RuntimeError:
+                pass
+
+        Thread(target=worker, name="JarvisHudHealth", daemon=True).start()
+
+    def _apply_connection_results(self, results):
+        self._provider_busy = False
+        self._provider_last = monotonic()
+        engine = self._provider_rows.get("system")
+        self._provider_rows = results
+        if engine:
+            self._provider_rows["system"] = engine
+        self._show_providers(provider_details())
+
+    def note_voice_status(self, message):
+        if message == "JARVIS voice output ready.":
+            self._provider_rows["system"] = {"status": "VALID", "detail": "System speech engine initialized."}
+            self.boot_status("voice", "Voice engine ready")
+        elif message.startswith(("System speech unavailable", "Voice output initialization failed")):
+            self._provider_rows["system"] = {"status": "FAILED", "detail": message}
+            self.boot_status("voice", "System speech unavailable")
+        elif message.startswith("Studio voice unavailable"):
+            key = "elevenlabs" if "ElevenLabs" in self._engine.text() else "studio"
+            source = provider_details()[key]
+            self._provider_rows[key] = {"status": "FAILED", "detail": message,
+                                        "fingerprint": source["fingerprint"]}
+        elif message in {"Studio voice PCM playback complete.", "ElevenLabs voice PCM playback complete."}:
+            key = "elevenlabs" if message.startswith("ElevenLabs") else "studio"
+            source = provider_details()[key]
+            self._provider_rows[key] = {"status": "VALID", "detail": message,
+                                        "fingerprint": source["fingerprint"],
+                                        "checked": datetime.now().strftime("%H:%M:%S")}
+        else:
+            return
+        self._show_providers(provider_details())
+
+    def _show_providers(self, configured):
+        for key, (dot, status, caption) in self._providers.items():
+            row = configured[key]
+            checked = self._provider_rows.get(key, {})
+            if key != "system" and checked.get("fingerprint") != row.get("fingerprint"):
+                checked = {}
+            if row.get("configured") or key == "system":
+                value = checked.get("status", "")
+            else:
+                value = ""
+            if self._provider_busy and row["configured"]:
+                text = "Checking"
+                colour = "#FFC107"
+            elif value == "VALID":
+                delay = checked.get("latency")
+                text = f"{delay} ms" if delay is not None else "Ready"
+                colour = "#00FF88"
+            elif value == "AUTHENTICATED":
+                text, colour = "Key verified", "#FFC107"
+            elif value:
+                text, colour = value.replace("_", " ").title(), "#FF304F"
+            elif key == "system":
+                text, colour = "Awaiting engine", SOFT
+            else:
+                text, colour = ("Disabled" if row["disabled"] else "Configured" if row["configured"] else "Set up"), SOFT
+            status.setText(text)
+            dot.setStyleSheet(f"background:transparent; color:{colour}")
+            tip = " · ".join(str(item) for item in (row["model"], checked.get("detail"), checked.get("checked")) if item)
+            caption.setToolTip(tip)
+            status.setToolTip(tip)
+
+    def task_event(self, key, name, state, detail=""):
+        previous = self._event_lines.get(key, (name, state, monotonic(), ""))
+        started = previous[2]
+        self._event_lines[key] = (name, state, started, detail)
+        while len(self._event_lines) > 12:
+            self._event_lines.pop(next(iter(self._event_lines)))
+        active = [value for value in self._event_lines.values() if value[1] == "running"]
+        latest = (active or list(self._event_lines.values()))[-1]
+        title, status, started, note = latest
+        colour = {"running": CYAN, "complete": "#00FF88", "failed": RED, "cancelled": "#FFC107"}.get(status, SOFT)
+        self._active_task.setStyleSheet(f"color:{colour};background:transparent")
+        self._active_task.setText(f"{title} · {status.capitalize()}" + (f" · {monotonic() - started:.1f}s" if status != "running" else ""))
+        self._active_task.setToolTip(note)
+        self._active_task.show()
+        self._task_progress.setVisible(status == "running")
+        if status == "running":
+            if note.startswith("Step ") and " of " in note:
+                _, step, _, steps = note.split()
+                self._task_progress.setRange(0, int(steps))
+                self._task_progress.setValue(int(step) - 1)
+            else:
+                self._task_progress.setRange(0, 0)
+        self._update_task_history()
+
+    def _update_task_history(self):
+        if hasattr(self, "_task_history"):
+            self._task_history.clear()
+            for title, status, started, _ in reversed(tuple(self._event_lines.values())):
+                duration = f" · started {monotonic() - started:.1f}s ago" if status == "running" else ""
+                self._task_history.addItem(f"{title} · {status.capitalize()}{duration}")
