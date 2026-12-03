@@ -8,7 +8,7 @@ from jarvis_remote import relay_origin
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
@@ -53,7 +53,14 @@ class DesktopPreferencesDialog(QDialog):
         self._relay = QLineEdit(settings.get("remote_https_url") or "")
         self._relay.setPlaceholderText("https://your-pc.example.ts.net/")
         form.addRow("Private phone access URL", self._relay)
-        relay_help = QLabel("Optional HTTPS origin for a private relay such as Tailscale Serve.")
+        self._transport = QComboBox()
+        for title, mode in (("Automatic", "auto"), ("Private Tailscale VPN", "vpn"),
+                            ("Private HTTPS relay", "relay"), ("Direct Wi-Fi HTTPS", "lan"),
+                            ("This PC only", "local")):
+            self._transport.addItem(title, mode)
+        self._transport.setCurrentIndex(max(0, self._transport.findData(settings.get("remote_transport"))))
+        form.addRow("Phone network", self._transport)
+        relay_help = QLabel("Automatic detects an existing Tailscale route. Stop any open session before changing how phones connect.")
         relay_help.setWordWrap(True)
         form.addRow(relay_help)
         self._error = QLabel()
@@ -78,7 +85,8 @@ class DesktopPreferencesDialog(QDialog):
             return
         try:
             save_all(instagram_url=link, wake_at_sign_in=self._wake.isChecked(), hands_free=self._hands_free.isChecked(),
-                     always_listen=self._always.isChecked(), remote_https_url=relay)
+                     always_listen=self._always.isChecked(), remote_https_url=relay,
+                     remote_transport=self._transport.currentData())
         except OSError:
             self._error.setText("Could not save desktop preferences.")
             return

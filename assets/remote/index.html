@@ -64,11 +64,18 @@
       </section>
 
       <section class="glass launch" aria-labelledby="launch-heading">
-        <h2 id="launch-heading">App Launcher</h2>
+        <div class="section-title"><h2 id="launch-heading">App Launcher</h2><button id="load-apps" type="button">Find apps</button></div>
         <form id="launch-form">
           <label for="app">Installed application</label>
-          <div class="launch-row"><input id="app" maxlength="80" placeholder="e.g. Notepad" required><button type="submit">Open app</button></div>
+          <div class="launch-row"><input id="app" list="installed-apps" maxlength="80" placeholder="e.g. Notepad" required><button type="submit">Open app</button></div>
+          <datalist id="installed-apps"></datalist>
         </form>
+      </section>
+      <section class="glass launch" id="file-panel" aria-labelledby="files-heading" hidden>
+        <div class="section-title"><h2 id="files-heading">Shared Files</h2><button id="browse-files" type="button">Browse</button></div>
+        <p id="shared-folder" class="secondary"></p>
+        <button id="file-up" type="button" hidden>Up one folder</button>
+        <ul id="file-list" aria-label="Files shared by the desktop"></ul>
       </section>
     </div>
 

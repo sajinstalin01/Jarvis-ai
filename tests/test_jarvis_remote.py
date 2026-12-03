@@ -1,10 +1,13 @@
 import json
 import socket
+import tempfile
 import unittest
+from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from jarvis_remote import JarvisRemoteServer, relay_origin
+from remote_network import private_serve_origin, private_vpn_ipv4, probe_companion
 
 
 class JarvisRemoteTests(unittest.TestCase):
@@ -57,6 +60,46 @@ class JarvisRemoteTests(unittest.TestCase):
                         "https://example.org/?key=value", "https://example.org/#fragment"):
             with self.subTest(invalid=invalid):
                 self.assertEqual(relay_origin(invalid), "")
+
+    def test_private_route_check_matches_this_session_without_a_key(self):
+        self.assertIn("verified", probe_companion(self.base + "/", self.remote.probe_id))
+        self.assertIn("different service", probe_companion(self.base + "/", "another instance"))
+
+    def test_private_vpn_discovery_excludes_public_funnel_and_wrong_ports(self):
+        host = "desktop.example.ts.net"
+        service = {
+            "Web": {f"{host}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"}}}},
+            "TCP": {"443": {"HTTPS": True}},
+        }
+        self.assertEqual(private_serve_origin(service, host + ".", 8765), "https://" + host + "/")
+        self.assertEqual(private_serve_origin(service, host, 9999), "")
+        self.assertEqual(private_serve_origin({**service, "AllowFunnel": {f"{host}:443": True}}, host, 8765), "")
+        self.assertEqual(private_vpn_ipv4("100.101.2.3"), "100.101.2.3")
+        self.assertEqual(private_vpn_ipv4("192.168.0.10"), "")
+
+    def test_remote_files_require_paired_device_and_local_folder_selection(self):
+        _, paired = self.request("/api/pair", "POST", self.token, {"label": "Phone"})
+        peer = paired["token"]
+        self.assertEqual(self.request("/api/files", token=peer)[0], 403)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "Shared"
+            shared.mkdir()
+            (shared / "notes.txt").write_bytes(b"phone copy")
+            (root / "private.txt").write_text("private")
+            self.remote.share_folder(shared)
+            self.assertEqual(self.request("/api/files", token=self.token)[0], 403)
+            self.assertEqual(self.request("/api/files?path=..", token=peer)[0], 404)
+            status, listing = self.request("/api/files", token=peer)
+            self.assertEqual(status, 200)
+            self.assertEqual([row["name"] for row in listing["entries"]], ["notes.txt"])
+            request = Request(self.base + "/api/files/download?path=notes.txt",
+                              headers={"Authorization": "Bearer " + peer})
+            with urlopen(request, timeout=3) as response:
+                self.assertIn("attachment", response.headers["Content-Disposition"])
+                self.assertEqual(response.read(), b"phone copy")
+            self.remote.share_folder()
+            self.assertEqual(self.request("/api/files", token=peer)[0], 403)
 
     def test_status_with_token(self):
         status, payload = self.request("/api/status", token=self.token)

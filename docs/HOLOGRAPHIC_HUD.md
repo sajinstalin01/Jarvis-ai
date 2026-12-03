@@ -25,7 +25,8 @@ Python 3.11 was used to test the HUD. The **hud-next-generation** branch is avai
 - The microphone and supported WAV/PCM playback provide real waveform and FFT data. System voices that render directly through the operating system still report actual playback state. The spectrum idles when an engine supplies no PCM.
 - Open **API Management** to save or replace masked keys and check provider credentials. Use **Engine & Voice** to select the chat provider, model and speech engine. New key saves use Windows user-scoped DPAPI. Existing keys and supported environment variables remain readable. DPAPI credentials are tied to the Windows account that saved them.
 - Select an installed Windows English (United Kingdom) voice for British delivery. Voice Settings lists the available system voices and supports rate and volume. Gemini Studio and authorized ElevenLabs voice IDs use their existing or optional transport and fall back to system speech on failures.
-- In **HUD appearance**, use **Speak a startup greeting** to play a morning, afternoon, or evening greeting using your PC’s local time and time zone. It uses the local system voice.
+- In **Settings → HUD appearance**, enable **Speak a startup greeting** and edit the morning, afternoon, and evening messages. You can use `{greeting}`, `{assistant}`, `{address}`, `{time}`, and `{timezone}`. Leave **Clock and greeting time zone** blank to follow Windows, or enter a zone such as `Asia/Kolkata`. Morning starts at 05:00, afternoon at 12:00, and evening at 18:00 and continues overnight.
+- **Startup speech engine** defaults to Gemini Studio and uses the model and voice saved in **Engine & Voice**. Windows speech plays the greeting if the Gemini key is missing or synthesis fails. You can also choose **Follow Engine & Voice** or **Windows system voice**.
 - Use the dock’s **+** to pin a Windows app or website and choose an optional icon. Drag shortcuts and quick actions in HUD appearance to reorder them. Application launches continue through the existing permission checks.
 - To inspect recent execution, open **Reminders**. For workflow editing, enter the existing workflow name and its replacement steps in **Automation**. Scheduled workflows can run once or recur and keep the repository's read-only restrictions.
 - Screen recording uses the installed Qt Multimedia screen-capture backend and asks for confirmation and a destination before it starts. Click **Record** again to stop. Availability depends on the Windows and Qt installation.
@@ -46,12 +47,23 @@ Turn the switch off to stop weather lookups. [Open-Meteo API documentation](http
 
 ## Phone companion setup
 
-Use the phone camera to scan the QR code from **Controls → Remote Access**, then tap **Pair this device**. Each phone receives its own credential and the session expires after ten minutes. Choose one way to make the desktop reachable:
+On the PC, open **Controls → Remote Access** and approve phone access when prompted. Scan the displayed QR code with your phone camera, open the link in its browser, and tap **Pair this device**. Each browser gets its own session credential. Keep JARVIS open during the session, which lasts ten minutes.
 
-- **Private VPN or HTTPS relay.** Join the same Tailscale network on the PC and phone. On the PC run `tailscale serve http://127.0.0.1:8765`, or configure an equivalent private HTTPS relay to that loopback address. Paste the displayed HTTPS origin into **Desktop & Branding → Private phone access URL**. Start a new remote session and approve it on the desktop. The PC keeps the JARVIS service on loopback while the relay supplies HTTPS to your authorized devices. [Tailscale Serve setup](https://tailscale.com/docs/reference/tailscale-cli/serve)
-- **Direct Wi-Fi.** Put both devices on the same private network. Set `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY` in `.env` to a certificate and key trusted by the phone. Set `JARVIS_LAN_HOST` to the certificate’s hostname, restart JARVIS, and approve remote access. Allow the selected port on the Windows Private network profile if prompted. The default is port 8765.
+Choose a route in **Settings → Desktop & Branding → Phone network**.
 
-**Stop Session** ends remote access. **Rotate Key** replaces the pairing QR and disconnects existing devices.
+- **Private Tailscale VPN** works from Wi-Fi or mobile data when your phone and PC are signed in to the same private Tailscale network and its access rules allow the connection. Install and connect Tailscale on both devices. **Automatic** can detect the PC's Tailscale connection. If JARVIS displays an `http://100.x.x.x` address, it listens on the Tailscale adapter and Tailscale encrypts traffic inside the tunnel. [Tailscale quickstart](https://tailscale.com/docs/how-to/quickstart)
+- **Private HTTPS relay** can use Tailscale Serve. On the PC, run `tailscale serve --bg http://127.0.0.1:8765` and follow its prompts. **Automatic** detects an existing private Serve address that points to the configured JARVIS port. For a different private relay, forward to the same loopback address and save its HTTPS origin in **Private phone access URL**. Keep relay access restricted to the intended devices. [Tailscale Serve setup](https://tailscale.com/docs/reference/tailscale-cli/serve)
+- **Direct Wi-Fi HTTPS** needs both devices on a network that permits devices to connect to one another. Set `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY` in `.env` to a certificate and key trusted by the phone, and set `JARVIS_LAN_HOST` to the certificate’s hostname. Restart JARVIS and approve remote access. If required, allow the chosen port on your Windows Private network profile. The default is 8765.
+
+**Check link** verifies the address from the PC and reports common port, relay, or certificate failures. A `127.0.0.1` preview opens on the JARVIS PC. When the panel says **PC only**, set up one of the phone routes and reopen Remote Access to obtain a phone QR. If the PC check passes and the phone still gets a refusal or timeout, check that the phone VPN is connected or try another Wi-Fi network. Guest networks sometimes isolate connected devices. For an HTTPS warning, use the certificate's hostname and verify the phone trusts the issuer.
+
+**Stop Session** ends remote access. **Rotate Key** invalidates the previous pairing credentials. Start a new session after changing routes.
+
+## Files and installed apps
+
+Open **File Manager → Drives** on the desktop to browse folders and drives available to your Windows account. Double-click an accessible file to open it in its default application. **Apps & Tools** lists installed desktop and Microsoft Store apps when app-list permission is enabled, and launches them through the existing Windows controls.
+
+For a paired phone, click **Share folder** on the PC before using **Shared files** on the companion. Phones can browse that folder and download supported files up to 32 MiB each. Use **Stop sharing** to revoke access immediately. The companion’s **Installed apps** list uses the desktop’s app-list permission. Remote app launches use the existing allowlist.
 
 ## Changed components
 
@@ -62,6 +74,9 @@ Use the phone camera to scan the QR code from **Controls → Remote Access**, th
 | **hud_audio.py**, **hud_services.py**, **hud_recording.py** | FFT analysis, system and provider data, weather, and user-initiated screen capture |
 | **hud_chat.py**, **jarvis_ai.py**, **providers/openai_chat.py** | Conversation UI, threaded streaming, cancellations, and optional OpenAI transport |
 | **jarvis.py**, **ui.py**, **voice_control.py**, **core/audio_devices.py** | Existing Windows application, Qt signals, recordings, and speech integration |
+| **startup_greeting.py**, **hud_preferences.py** | Time-zone selection, startup messages, and startup voice preferences |
+| **remote_network.py**, **jarvis_remote.py**, **remote_files.py**, **assets/remote/** | Companion address selection, link checks, browser pairing, and session-scoped file sharing |
+| **pc_library.py**, **app_control_manager.py** | Local drive browser and installed Windows app discovery |
 | **core/api_key_manager.py**, **core/windows_credentials.py**, **core/elevenlabs_speech.py**, **providers/registry.py**, **settings_hub.py** | Provider configuration, encrypted key saves, authentic health checks, and ElevenLabs speech |
 | **jarvis_services.py**, **desktop_settings.py**, **features/hub.py** | Additive database migration, memory management, task status, and recurring workflows |
 

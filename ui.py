@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
 from command_dashboard import CommandDashboard, label, panel
 from hud_graphics import icon as hud_icon, paint_reactor
 from hud_services import detailed_metrics
+from startup_greeting import local_clock
 from hud_recording import ScreenRecording
 from hud_chat import ChatWorkspace
 
@@ -3785,11 +3786,12 @@ class RemoteKeyOverlay(QWidget):
 
     closed = pyqtSignal()
 
-    _OW, _OH = 440, 555
+    _OW, _OH = 500, 610
 
     def __init__(self, url: str, key: str, auto_login_url: str = "",
                  manual_url: str = "", expiry_secs: int = 600, parent=None,
-                 bind_error: str = "", devices=None, stop=None, expires_at=None):
+                 bind_error: str = "", devices=None, stop=None, expires_at=None,
+                 probe=None, configure=None, share=None, shared_name=""):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -3827,7 +3829,7 @@ class RemoteKeyOverlay(QWidget):
         # ── QR code ───────────────────────────────────────────────────────────
         self._qr_label = QLabel()
         self._qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._qr_label.setFixedSize(176, 176)
+        self._qr_label.setFixedSize(200, 200)
         self._qr_label.setStyleSheet(
             "background: white; border-radius: 10px; padding: 4px;"
         )
@@ -3846,45 +3848,15 @@ class RemoteKeyOverlay(QWidget):
         lay.addLayout(qr_row)
 
         self._update_qr(auto_login_url)
+        self._qr_label.setVisible(bool(auto_login_url))
 
-        hint = ("This link opens on the JARVIS PC. Set up a private phone URL for other devices."
-                if self._manual_url.startswith("http://127.0.0.1")
+        hint = ("PC-only preview. A phone cannot open this address."
+                if not auto_login_url
                 else "Scan with your phone’s camera, then tap Pair this device.")
         lay.addWidget(_lbl(hint, 9, color=C.TEXT))
 
-        # THE ONE FAILURE THAT LOOKS LIKE THE SERVER BEING OFF.
-        #
-        # Windows writes a BLOCK rule for an executable when its "Allow access?"
-        # prompt is dismissed, and a block overrides every allow rule there is —
-        # including the port rule this app carefully creates. The phone then
-        # reports "refused to connect" while the server is running perfectly.
-        #
-        # It is invisible from the HUD, which is where the person scanning the
-        # QR code is looking, and it is per-EXECUTABLE: the shortcut runs
-        # pythonw.exe while an editor runs python.exe, so it can block one launch
-        # method and not the other on the same machine. That difference is
-        # unguessable without being told, so it is said here.
-        # Whatever is stopping this from working, say it HERE — beside the QR
-        # code, where the person about to scan it is looking. A dashboard that
-        # cannot be reached and does not explain why is the single most
-        # frustrating failure this app has.
         if bind_error:
             lay.addWidget(_lbl("⚠  " + bind_error, 8, color="#f4b942"))
-
-        try:
-            from dashboard.server import blocking_firewall_rules
-            _blocked = blocking_firewall_rules()
-        except Exception:
-            _blocked = []
-        if _blocked:
-            warn = _lbl(
-                "⚠  Windows is blocking incoming connections to this copy of "
-                "Python, so your phone cannot reach this page. Restart JARVIS "
-                "and accept the Windows prompt, or remove the rules named "
-                + ", ".join(sorted({n for n, _ in _blocked}))
-                + " under Windows Defender Firewall → Inbound Rules.",
-                8, color="#f4b942")
-            lay.addWidget(warn)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
         sep2.setStyleSheet(f"color: {C.BORDER}; margin: 1px 0;")
@@ -3897,6 +3869,8 @@ class RemoteKeyOverlay(QWidget):
         self._url_lbl.setFont(QFont("Segoe UI", 9))
         self._url_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._url_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._url_lbl.setWordWrap(True)
+        self._url_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self._url_lbl.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self._url_lbl)
@@ -3923,6 +3897,27 @@ class RemoteKeyOverlay(QWidget):
         self._device_lbl = _lbl("0 online · 0 paired", 8, color=C.TEXT_MED)
         self._device_lbl.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(self._device_lbl)
+        self._probe_label = _lbl("", 9, color=C.TEXT)
+        lay.addWidget(self._probe_label)
+        detail_row = QHBoxLayout()
+        if probe:
+            test_link = QPushButton("Check link")
+            test_link.clicked.connect(lambda: (self.set_probe_status("Checking the URL from this PC…"), probe()))
+            detail_row.addWidget(test_link)
+        if configure:
+            setup = QPushButton("Phone setup")
+            setup.clicked.connect(configure)
+            detail_row.addWidget(setup)
+        self._share_label = _lbl(f"Shared folder: {shared_name}" if shared_name else "Phone files: off", 9, color=C.TEXT)
+        lay.addWidget(self._share_label)
+        if share:
+            share_button = QPushButton("Share folder")
+            share_button.clicked.connect(lambda: self._choose_share(share))
+            detail_row.addWidget(share_button)
+            unshare = QPushButton("Stop sharing")
+            unshare.clicked.connect(lambda: self._set_share(share, ""))
+            detail_row.addWidget(unshare)
+        lay.addLayout(detail_row)
 
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
         copy_link = QPushButton("COPY LINK")
@@ -3968,6 +3963,28 @@ class RemoteKeyOverlay(QWidget):
         self._ctimer.start(1000)
         self._tick()
 
+    def set_probe_status(self, message):
+        self._probe_label.setText(message)
+
+    def _choose_share(self, callback):
+        folder = QFileDialog.getExistingDirectory(self, 'Choose a folder for paired phones')
+        if not folder:
+            return
+        from PyQt6.QtWidgets import QMessageBox
+        answer = QMessageBox.question(self, 'Share this folder?',
+            'Every phone paired to this session can browse and download files from this folder until sharing stops.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            self._set_share(callback, folder)
+
+    def _set_share(self, callback, path):
+        try:
+            name = callback(path)
+        except (OSError, ValueError) as exc:
+            self._share_label.setText(str(exc))
+            return
+        self._share_label.setText(f'Shared folder: {name}' if name else 'Phone files: off')
+
     def set_new_key_callback(self, fn) -> None:
         self._on_new_key = fn
 
@@ -3984,7 +4001,7 @@ class RemoteKeyOverlay(QWidget):
             )
             qr.add_data(url)
             qr.make(fit=True)
-            qr.box_size = max(1, 168 // (qr.modules_count + 8))
+            qr.box_size = max(1, 192 // (qr.modules_count + 8))
             img = qr.make_image(fill_color="black", back_color="white")
             buf = BytesIO()
             img.save(buf, format="PNG")
@@ -4039,7 +4056,8 @@ class RemoteKeyOverlay(QWidget):
                 self._url_lbl.setText(self._manual_url)
                 self._key_lbl.setText(key)
                 self._auto_login_url = auto
-                self._update_qr(auto or url)
+                self._update_qr(auto)
+                self._qr_label.setVisible(bool(auto))
                 self._expiry = result[5] if len(result) >= 6 else time.time() + 600
                 self._key_lbl.setStyleSheet(f"""
                     color: {C.ACC};
@@ -4057,8 +4075,9 @@ class RemoteKeyOverlay(QWidget):
 
     def _do_close(self):
         self._ctimer.stop()
-        self.hide()
+        self.close()
         self.closed.emit()
+        self.deleteLater()
 
 
 class MainWindow(QMainWindow):
@@ -4087,6 +4106,7 @@ class MainWindow(QMainWindow):
     _glance_sig = pyqtSignal(float, float, float)
     _visemes_sig = pyqtSignal(object, float, float)
     _phone_connected_sig = pyqtSignal()
+    _phone_probe_sig = pyqtSignal(str)
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
@@ -4125,6 +4145,9 @@ class MainWindow(QMainWindow):
         self.memory_store = None
         self.remote_devices = None
         self.rotate_remote_key = None
+        self.on_remote_probe = None
+        self.on_share_remote = None
+        self.get_remote_shared_folder = None
         self.stop_remote_session = None
         self.on_voice_chat = None
         self.voice_chat_enabled = None
@@ -4367,6 +4390,7 @@ class MainWindow(QMainWindow):
         self._glance_sig.connect(self.hud.glance, Qt.ConnectionType.QueuedConnection)
         self._visemes_sig.connect(self.hud.push_visemes, Qt.ConnectionType.QueuedConnection)
         self._phone_connected_sig.connect(self._notify_phone_connected_on_ui, Qt.ConnectionType.QueuedConnection)
+        self._phone_probe_sig.connect(self._set_remote_probe_status, Qt.ConnectionType.QueuedConnection)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -5032,9 +5056,10 @@ class MainWindow(QMainWindow):
 
     def _tick_clock(self):
         twenty_four = self._dashboard.preferences.clock_24h
-        display = time.strftime("%H:%M" if twenty_four else "%I:%M %p")
+        current = local_clock(self._dashboard.preferences.timezone)
+        display = current.strftime("%H:%M" if twenty_four else "%I:%M %p")
         self._clock_lbl.setText(display if twenty_four else display.lstrip("0"))
-        self._date_lbl.setText(time.strftime("%a, %d %b %Y · %Z"))
+        self._date_lbl.setText(current.strftime("%a, %d %b %Y · %Z"))
 
     def _apply_audio_frame(self, channel, frame):
         if frame is None:
@@ -5913,6 +5938,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._log.append_log(f"SYS: Font collection is available from the Appearance menu — {exc}")
 
+    def _set_remote_probe_status(self, message):
+        if self._remote_overlay:
+            self._remote_overlay.set_probe_status(message)
+
     def _open_remote(self):
         if not self.on_remote_clicked:
             self._log.append_log("SYS: Dashboard not running — remote unavailable.")
@@ -5934,7 +5963,10 @@ class MainWindow(QMainWindow):
         ov  = RemoteKeyOverlay(url, key, auto_login_url=auto, manual_url=manual,
                                expiry_secs=600, parent=cw,
                                bind_error=berr, devices=self.remote_devices,
-                               stop=self.stop_remote_session, expires_at=expires)
+                               stop=self.stop_remote_session, expires_at=expires,
+                               probe=self.on_remote_probe, configure=self._open_desktop_preferences,
+                               share=self.on_share_remote,
+                               shared_name=self.get_remote_shared_folder() if self.get_remote_shared_folder else '')
         ov.set_new_key_callback(self.rotate_remote_key or self.on_remote_clicked)
         ov.setGeometry(
             (cw.width()  - ow) // 2,
@@ -5944,6 +5976,9 @@ class MainWindow(QMainWindow):
         ov.closed.connect(lambda: setattr(self, '_remote_overlay', None))
         ov.show()
         self._remote_overlay = ov
+        if auto and self.on_remote_probe:
+            ov.set_probe_status('Checking the URL from this PC…')
+            self.on_remote_probe()
         self._log.append_log(f"SYS: Remote key generated — manual: {manual or url}")
 
     # ── Auto-start ──────────────────────────────────────────────────────────────
@@ -6694,6 +6729,12 @@ class JarvisUI:
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         self._win.show()
+
+    def set_phone_probe(self, message):
+        try:
+            self._win._phone_probe_sig.emit(message)
+        except RuntimeError:
+            pass
 
     def set_audio_frame(self, channel, frame):
         try:

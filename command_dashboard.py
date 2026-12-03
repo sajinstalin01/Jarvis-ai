@@ -22,6 +22,7 @@ from hud_graphics import (
 from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
 from hud_preferences import HudPreferences, HudSettings
 from hud_services import check_connections, fetch_weather, local_greeting, provider_details
+from pc_library import DriveBrowser, InstalledAppsBrowser
 
 
 _NAV = (
@@ -753,8 +754,14 @@ class CommandDashboard(QWidget):
             self._task_history.setAccessibleName("Task execution history")
             inner.addWidget(self._task_history)
             self._update_task_history()
-        layout.addWidget(frame)
-        layout.addStretch(1)
+        if page == "files":
+            inner.addWidget(DriveBrowser(), 1)
+        elif page == "tools":
+            inner.addWidget(InstalledAppsBrowser(getattr(win, "installed_app_names", None),
+                                                 lambda name: self.command("open " + name)), 1)
+        layout.addWidget(frame, int(page in {"files", "tools"}))
+        if page not in {"files", "tools"}:
+            layout.addStretch(1)
         return view
 
     def command(self, text, *, show_chat=True):
@@ -823,7 +830,7 @@ class CommandDashboard(QWidget):
         self._voice_chat.setText("Always-on mic: On" if active else "Always-on mic: Off")
 
     def refresh(self):
-        self._greeting.setText(local_greeting(self.preferences.address))
+        self._greeting.setText(local_greeting(self.preferences.address, zone=self.preferences.timezone))
         self._greeting_name.setText("I’m " + self.window_owner._assistant_name)
         self._show_providers(provider_details())
         self.refresh_weather()

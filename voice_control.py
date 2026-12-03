@@ -16,7 +16,7 @@ from core.audio_devices import WAKE_CHIME, measure_input, open_input, pcm_level,
 from core.studio_speech import render_studio
 from core.elevenlabs_speech import render_elevenlabs
 from hud_audio import analyze_pcm
-from memory.config_manager import get_input_device, get_output_device, get_state
+from memory.config_manager import get_input_device, get_output_device, get_provider_config, get_state
 from providers.registry import selected as selected_provider
 
 try:
@@ -691,8 +691,8 @@ class VoiceController:
                             renderer = render_elevenlabs if provider == 'elevenlabs-tts' else None
                             played = use_studio and self._play_studio(message, config, generation, renderer)
                             if not played and engine is not None and not self._speech_cancelled(generation):
-                                if provider == "system-tts":
-                                    self._apply_system_voice(engine, config)
+                                selected_voice = config if provider == "system-tts" else get_provider_config("system-tts")
+                                self._apply_system_voice(engine, selected_voice)
                                 engine.say(message)
                                 local_item = (message, generation, ("system-tts", {}))
                 if engine is not None and loop_started:

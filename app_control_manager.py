@@ -145,6 +145,13 @@ class AppControlManager:
         heading = f"Apps matching '{query}':" if query else "Installed apps (first 50):"
         return heading + "\n" + "\n".join(f"• {name}" for name in names) + "\n\nTo open one, use: open <exact app name>"
 
+    def installed_app_names(self, refresh=False):
+        if not self.permissions.has("app_list"):
+            raise PermissionError("App discovery is disabled. Enable Read Apps in JARVIS permissions.")
+        if refresh and hasattr(_start_apps_index, "cache_clear"):
+            _start_apps_index.cache_clear()
+        return filter_installed_apps(_start_apps_index(), query="", limit=10_000)
+
     def handle_command(self, raw: str):
         """Return a response for app-control commands, or None when unrelated."""
         raw = str(raw or "").strip()

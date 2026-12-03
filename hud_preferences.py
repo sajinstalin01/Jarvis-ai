@@ -5,11 +5,12 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from memory.config_manager import get_state, save_all
+from startup_greeting import DEFAULT_TEMPLATES, ENGINES, named_zone
 
 THEMES = {
     "advanced": ("Advanced Holographic HUD", "#00E5FF", "#02060D"),
@@ -41,6 +42,11 @@ class HudPreferences:
     startup: bool = True
     startup_voice: bool = True
     startup_sound: bool = False
+    startup_engine: str = "gemini"
+    startup_morning: str = ""
+    startup_afternoon: str = ""
+    startup_evening: str = ""
+    timezone: str = ""
     helmet: bool = True
     earth: bool = True
     clock_24h: bool = False
@@ -84,13 +90,13 @@ class HudPreferences:
             elif isinstance(default, tuple):
                 value = tuple(x for x in value if isinstance(x, str)) if isinstance(value, (list, tuple)) else ()
             elif isinstance(default, str) and isinstance(value, str):
-                value = value.strip()[:70]
+                value = value.strip()[:(180 if key in {"startup_morning", "startup_afternoon", "startup_evening"} else 70)]
             elif type(value) is not type(default):
                 value = default
             values[key] = value
         if "weather_enabled" not in data:
             values["weather_enabled"] = bool(values["city"])
-        for key, choices in (("theme", THEMES), ("quality", QUALITY)):
+        for key, choices in (("theme", THEMES), ("quality", QUALITY), ("startup_engine", ENGINES)):
             if values[key] not in choices:
                 values[key] = getattr(base, key)
         for key in ("accent", "background"):
@@ -125,7 +131,8 @@ class HudSettings(QDialog):
             self.form.addRow(title, widget)
 
         for key, title, choices in (("theme", "Interface", [(k, v[0]) for k, v in THEMES.items()]),
-                                    ("quality", "Animation quality", [(k, k) for k in QUALITY])):
+                                    ("quality", "Animation quality", [(k, k) for k in QUALITY]),
+                                    ("startup_engine", "Startup speech engine", list(ENGINES.items()))):
             combo = QComboBox()
             for data, display in choices:
                 combo.addItem(display, data)
@@ -159,6 +166,21 @@ class HudSettings(QDialog):
             field = QLineEdit(getattr(current, key))
             field.setMaxLength(70)
             add(key, title, field, field.text)
+        zone = QLineEdit(current.timezone)
+        zone.setPlaceholderText("Windows local time, or Asia/Kolkata")
+        zone.setMaxLength(70)
+        add("timezone", "Clock and greeting time zone", zone, zone.text)
+        for period, default in DEFAULT_TEMPLATES.items():
+            entry = QLineEdit(getattr(current, "startup_" + period))
+            entry.setPlaceholderText(default)
+            entry.setMaxLength(180)
+            add("startup_" + period, period.capitalize() + " startup message", entry, entry.text)
+        hint = QLabel("Message variables: {greeting}, {assistant}, {address}, {time}, {timezone}.")
+        hint.setWordWrap(True)
+        self.form.addRow(hint)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.form.addRow(self.status)
         for key, title in (
             ("reduce_motion", "Reduced motion"), ("startup", "Show startup sequence"),
             ("startup_voice", "Speak a startup greeting"), ("startup_sound", "Play the startup chime"),
@@ -198,6 +220,16 @@ class HudSettings(QDialog):
         self.options[key] = marks
 
     def accept(self):
-        self.preferences = replace(self.preferences, **{key: read() for key, read in self.options.items()})
-        self.preferences.save()
+        values = {key: read() for key, read in self.options.items()}
+        values["timezone"] = values["timezone"].strip()
+        if values["timezone"] and not named_zone(values["timezone"]):
+            self.status.setText("Use an IANA time zone such as Asia/Kolkata or leave it blank for Windows local time.")
+            return
+        updated = replace(self.preferences, **values)
+        try:
+            updated.save()
+        except OSError:
+            self.status.setText("Could not save HUD settings. Check the configuration folder permissions.")
+            return
+        self.preferences = updated
         super().accept()

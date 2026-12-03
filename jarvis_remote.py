@@ -6,13 +6,16 @@ import hmac
 import json
 import re
 import secrets
+import socket
 import ssl
 import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
+
+from remote_files import SharedFolder
 
 SESSION_SECONDS = 600
 ACTIVE_SECONDS = 45
@@ -51,6 +54,14 @@ class _Device:
     last_seen: float
 
 
+class _DualStackServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
 def _platform(agent):
     for name in ("Android", "iPhone", "iPad", "Windows", "Macintosh", "Linux", "ChromeOS"):
         marker = "CrOS" if name == "ChromeOS" else name
@@ -73,16 +84,17 @@ def remote_command(value):
         return "pc lock"
     if command in _DESKTOP_COMMANDS:
         return command
-    launch = re.fullmatch(r"(?:launch|open app)\s+([\w .+'()-]{1,80})", command)
+    launch = re.fullmatch(r"(?:launch|open app)\s+([\w .+'(),&-]{1,80})", command)
     if launch:
         return "launch " + launch[1]
     raise ValueError("Choose a supported companion action.")
 
 
 class JarvisRemoteServer:
-    def __init__(self, command_handler, status_handler):
+    def __init__(self, command_handler, status_handler, *, app_catalog=None):
         self.command_handler = command_handler
         self.status_handler = status_handler
+        self.app_catalog = app_catalog
         self.server = None
         self.thread = None
         self.token = None
@@ -93,6 +105,21 @@ class JarvisRemoteServer:
         self._lock = threading.Lock()
         self._expiry_timer = None
         self._devices = {}
+        self._proxied = False
+        self.probe_id = ""
+        self._files = None
+
+    def share_folder(self, path=None):
+        share = SharedFolder.select(path) if path else None
+        with self._lock:
+            if not self.running:
+                raise ValueError("Start a phone session before sharing a folder.")
+            self._files = share
+        return share.root.name if share else ""
+
+    def shared_folder_name(self):
+        with self._lock:
+            return self._files.root.name if self._files else ""
 
     @property
     def running(self) -> bool:
@@ -112,7 +139,7 @@ class JarvisRemoteServer:
             if not self.token or time.time() >= self.token_expires_at:
                 return False
             if hmac.compare_digest(supplied, self.token):
-                return True
+                return pairing or (self.host == "127.0.0.1" and not self._proxied)
             if pairing:
                 return False
             device = self._devices.get(_digest(supplied))
@@ -144,13 +171,17 @@ class JarvisRemoteServer:
             self._devices.clear()
             return self.token
 
-    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None, *, proxied=False):
+    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None, *, proxied=False, vpn_address=""):
         with self._lock:
             if self.server is not None:
                 return self.token
-            self.host = "0.0.0.0" if allow_lan else "127.0.0.1"
+            if vpn_address:
+                from remote_network import private_vpn_ipv4
+                if allow_lan or proxied or not private_vpn_ipv4(vpn_address):
+                    raise ValueError("Choose a single validated private VPN address.")
+            self.host = "0.0.0.0" if allow_lan else vpn_address or "127.0.0.1"
             self.port = int(port)
-            if not 1024 <= self.port <= 65535:
+            if (self.port == 0 and proxied) or (self.port and not 1024 <= self.port <= 65535):
                 raise ValueError("Remote-control port must be between 1024 and 65535.")
             tls_context = None
             if allow_lan:
@@ -193,30 +224,104 @@ class JarvisRemoteServer:
                     self._send(401, {"ok": False, "error": "Pair with JARVIS to continue."})
 
                 def do_GET(self):
-                    if self.path in PAGES:
-                        name, mime = PAGES[self.path]
+                    try:
+                        address = urlsplit(self.path)
+                    except ValueError:
+                        self._send(400, {"ok": False, "error": "Invalid request."})
+                        return
+                    route = address.path
+                    if route in PAGES:
+                        name, mime = PAGES[route]
                         try:
                             body = (ASSETS / name).read_bytes()
                         except OSError:
                             self._send(503, {"ok": False, "error": "Companion assets unavailable."})
                             return
                         self._write(200, body, mime)
-                    elif self.path in IMAGES:
+                    elif route in IMAGES:
                         try:
-                            self._write(200, IMAGES[self.path].read_bytes(), "image/svg+xml")
+                            self._write(200, IMAGES[route].read_bytes(), "image/svg+xml")
                         except OSError:
                             self._send(404, {"ok": False, "error": "Image unavailable."})
-                    elif self.path == "/api/status":
+                    elif route == "/api/connection":
+                        self._send(200, {"instance": owner.probe_id})
+                    elif route == "/api/status":
                         if not owner._authenticate(self._bearer()):
                             self._reject()
                             return
                         devices = owner.devices()
                         self._send(200, {"ok": True, "status": owner.status_handler(),
                                          "expires_at": owner.token_expires_at, "server_time": time.time(),
+                                         "shared_folder": owner.shared_folder_name(),
                                          "devices": {"paired": len(devices),
                                                      "online": sum(row["online"] for row in devices)}})
+                    elif route in {"/api/files", "/api/files/download"}:
+                        self._shared_files(route, address.query)
+                    elif route == "/api/apps":
+                        if not owner._authenticate(self._bearer()):
+                            self._reject()
+                            return
+                        try:
+                            apps = owner.app_catalog() if owner.app_catalog else []
+                        except PermissionError:
+                            self._send(403, {"ok": False, "error": "App discovery is disabled on the desktop."})
+                            return
+                        except (OSError, RuntimeError):
+                            self._send(503, {"ok": False, "error": "Installed apps could not be listed."})
+                            return
+                        self._send(200, {"ok": True, "apps": apps})
                     else:
                         self._send(404, {"ok": False, "error": "Not found."})
+
+                def _shared_files(self, route, query):
+                    device = self._bearer()
+                    if not owner._authenticate(device):
+                        self._reject()
+                        return
+                    with owner._lock:
+                        # A browser receives its own token through pairing before seeing files.
+                        share = owner._files if _digest(device) in owner._devices else None
+                    if not share:
+                        self._send(403, {"ok": False, "error": "Share a folder from JARVIS on the PC first."})
+                        return
+                    try:
+                        requested = parse_qs(query, max_num_fields=4).get("path", [""])[0]
+                        if route == "/api/files":
+                            listing = share.listing(requested)
+                        else:
+                            handle, filename, size = share.open_download(requested)
+                    except (ValueError, OSError):
+                        self._send(404, {"ok": False, "error": "The file or folder is unavailable in this share."})
+                        return
+                    if route == "/api/files":
+                        with owner._lock:
+                            changed = owner._files is not share
+                        if changed or not owner._authenticate(device):
+                            self._reject()
+                            return
+                        self._send(200, {"ok": True, **listing})
+                        return
+                    with handle:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))
+                        self.send_header("Content-Length", str(size))
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.end_headers()
+                        remaining = size
+                        try:
+                            while remaining and owner._authenticate(device):
+                                with owner._lock:
+                                    if owner._files is not share:
+                                        break
+                                chunk = handle.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                        except OSError:
+                            pass
 
                 def _payload(self):
                     length = int(self.headers.get("Content-Length", "0"))
@@ -269,14 +374,23 @@ class JarvisRemoteServer:
 
                 do_DELETE = do_PUT
 
-            server = ThreadingHTTPServer((self.host, self.port), Handler)
+            if allow_lan and socket.has_dualstack_ipv6():
+                try:
+                    server = _DualStackServer(("::", self.port), Handler)
+                except OSError:
+                    server = ThreadingHTTPServer((self.host, self.port), Handler)
+            else:
+                server = ThreadingHTTPServer((self.host, self.port), Handler)
             try:
                 if tls_context:
                     server.socket = tls_context.wrap_socket(server.socket, server_side=True,
                                                             do_handshake_on_connect=False)
                 server.daemon_threads = True
                 self.server = server
+                self.port = server.server_address[1]
                 self.scheme = "https" if allow_lan else "http"
+                self._proxied = proxied
+                self.probe_id = secrets.token_urlsafe(16)
                 self.token = secrets.token_urlsafe(32)
                 self.token_expires_at = time.time() + SESSION_SECONDS
                 self.thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .15},
@@ -302,6 +416,8 @@ class JarvisRemoteServer:
             self.token_expires_at = 0.0
             self.thread = None
             self._devices.clear()
+            self._files = None
+            self.probe_id = ""
             timer, self._expiry_timer = self._expiry_timer, None
             if timer:
                 timer.cancel()

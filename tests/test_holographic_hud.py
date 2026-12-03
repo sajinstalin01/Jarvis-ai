@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from math import pi, sin
 from pathlib import Path
+from types import SimpleNamespace
 from struct import pack
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,6 +12,7 @@ from hud_audio import analyze_pcm
 from hud_services import check_connections, fetch_weather, local_greeting
 from jarvis_ai import ResponseCancelled, _collect_stream
 from jarvis_services import JarvisStore
+from startup_greeting import startup_message, startup_selection
 
 
 class HolographicHudTests(TestCase):
@@ -19,6 +21,27 @@ class HolographicHudTests(TestCase):
         for hour, expected in ((8, "morning"), (13, "afternoon"), (19, "evening")):
             now = datetime(2026, 12, 4, hour, tzinfo=zone)
             self.assertEqual(local_greeting("Sir", now), f"Good {expected}, Sir.")
+
+    def test_startup_uses_configured_zone_and_period_message(self):
+        settings = SimpleNamespace(timezone="Asia/Kolkata", address="Sir", clock_24h=True,
+                                   startup_morning="", startup_afternoon="{greeting} It is {time}.",
+                                   startup_evening="{greeting} {assistant} is online.")
+        afternoon = datetime(2026, 12, 4, 8, 30, tzinfo=timezone.utc)
+        night = datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc)
+        self.assertEqual(startup_message(settings, "JARVIS", afternoon), "Good afternoon, Sir. It is 14:00.")
+        self.assertEqual(startup_message(settings, "JARVIS", night), "Good evening, Sir. JARVIS is online.")
+
+    def test_startup_defaults_to_saved_gemini_model_and_voice(self):
+        settings = SimpleNamespace(startup_engine="gemini", style="Calm")
+        saved = {"voice_id": "Charon", "model": "gemini-3.8-flash-lite-tts"}
+        with patch("core.api_key_manager.get_api_keys", return_value=["fixture-key"]), patch(
+            "memory.config_manager.get_provider_config", return_value=saved
+        ):
+            self.assertEqual(startup_selection(settings), ("studio-tts", {**saved, "speech_style": "Calm"}))
+        with patch("core.api_key_manager.get_api_keys", return_value=[]), patch(
+            "memory.config_manager.get_provider_config", return_value={"rate":"170"}
+        ):
+            self.assertEqual(startup_selection(settings), ("system-tts", {"rate":"170"}))
 
     def test_live_spectrum_peaks_near_the_input_frequency(self):
         rate = 16000

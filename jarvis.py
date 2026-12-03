@@ -132,7 +132,7 @@ from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
 from core.command_control import control_action, normalize as normalize_command_control
-from hud_services import local_greeting
+from startup_greeting import startup_message, startup_selection
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
 from memory.config_manager import get_state as get_preferences
@@ -140,6 +140,7 @@ from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer, relay_origin
+from remote_network import PrivateVpn, discover_private_vpn, lan_ipv4, probe_companion
 from jarvis_services import JarvisStore, SAFE_WEBSITES, developer_diagnostics, parse_reminder_command, system_metrics
 from voice_control import VoiceController
 
@@ -197,6 +198,7 @@ class JarvisBridge:
         from features.hub import FeatureHub
         self._feature_hub = FeatureHub(ROOT, bridge=self)
         self.app_control = AppControlManager(ui)
+        self.ui._win.installed_app_names = self.app_control.installed_app_names
         from pc_operator import PCOperator
         self.pc_operator = PCOperator(self.app_control.permissions, self.app_control._confirm)
         from features.device_integrations import DeviceIntegrationHub
@@ -248,8 +250,12 @@ class JarvisBridge:
         self._voice_command_depth = 0
         self.app_control.voice_confirmation = self._action_voice_confirmation
         self._voice.set_muted(self.ui.muted)
-        self.remote = JarvisRemoteServer(self._remote_command, self._remote_status)
+        self.remote = JarvisRemoteServer(self._remote_command, self._remote_status,
+                                         app_catalog=self.app_control.installed_app_names)
         self._remote_public_base = ""
+        self._remote_vpn = PrivateVpn()
+        self._remote_warning = ""
+        self._network_discovery = threading.Lock()
         self._reminder_stop = threading.Event()
         self._last_briefing_day = None
         self._api_check_lock = threading.Lock()
@@ -270,6 +276,10 @@ class JarvisBridge:
         self.ui._win.remote_devices = self.remote.devices
         self.ui._win.rotate_remote_key = lambda: self._remote_overlay_request(rotate=True)
         self.ui._win.stop_remote_session = self.remote.stop
+        self.ui._win.on_share_remote = self.remote.share_folder
+        self.ui._win.get_remote_shared_folder = self.remote.shared_folder_name
+        self.ui._win.on_remote_probe = self._test_remote_url
+        self._refresh_private_vpn()
         self.ui._win.on_voice_chat = self._set_always_listening
         self.ui._win.on_desktop_preferences = self._apply_desktop_preferences
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
@@ -369,6 +379,7 @@ class JarvisBridge:
     def _apply_desktop_preferences(self):
         self._voice.set_voice_chat(bool(get_preferences().get("always_listen")))
         self.ui._win._refresh_voice_chat_btn()
+        self._refresh_private_vpn()
 
     def _set_always_listening(self, enabled):
         from memory.config_manager import save_all
@@ -558,73 +569,133 @@ class JarvisBridge:
         elif action := control_action(command):
             self._apply_command_control(action)
 
+    @staticmethod
+    def _remote_port():
+        value = int(os.getenv("JARVIS_REMOTE_PORT", "8765"))
+        if not 1024 <= value <= 65535:
+            raise ValueError("JARVIS_REMOTE_PORT must be between 1024 and 65535.")
+        return value
+
+    def _refresh_private_vpn(self):
+        if not self._network_discovery.acquire(blocking=False):
+            return
+
+        def discover():
+            try:
+                self._remote_vpn = discover_private_vpn(self._remote_port())
+            except (OSError, ValueError):
+                self._remote_vpn = PrivateVpn()
+            finally:
+                self._network_discovery.release()
+
+        threading.Thread(target=discover, daemon=True, name="JarvisVPNDiscovery").start()
+
+    def _test_remote_url(self):
+        base, instance = self._remote_public_base, self.remote.probe_id
+        if not base or not instance:
+            return
+        if urllib.parse.urlsplit(base).hostname == "127.0.0.1":
+            self.ui.set_phone_probe("This preview is reachable from the JARVIS PC. Set up a private phone route to get a QR code.")
+            return
+
+        def check():
+            result = probe_companion(base, instance)
+            if self.remote.probe_id == instance:
+                self.ui.set_phone_probe(result)
+
+        threading.Thread(target=check, daemon=True, name="JarvisPhoneLinkCheck").start()
+
     def _remote_overlay_request(self, *, rotate=False):
-        """Create a time-limited session for this PC, direct LAN TLS, or a private HTTPS relay."""
+        """Publish a QR for a reachable private endpoint or label the session PC-only."""
+        from ipaddress import ip_address
         from PyQt6.QtWidgets import QMessageBox
 
-        warning = ""
         try:
             if self.remote.running:
                 token = self.remote.rotate() if rotate else self.remote.token
-                base = self._remote_public_base or f"{self.remote.scheme}://127.0.0.1:{self.remote.port}/"
             else:
+                self._refresh_private_vpn()
                 settings = get_preferences()
-                requested = os.getenv("JARVIS_REMOTE_HTTPS_URL", "").strip() or settings.get("remote_https_url", "")
-                relay = relay_origin(requested)
+                port = self._remote_port()
+                mode = settings.get("remote_transport") or "auto"
+                manual = os.getenv("JARVIS_REMOTE_HTTPS_URL", "").strip() or settings.get("remote_https_url", "")
+                relay = relay_origin(manual) if manual else self._remote_vpn.https_origin
                 cert = os.getenv("JARVIS_TLS_CERT", "").strip()
                 key = os.getenv("JARVIS_TLS_KEY", "").strip()
-                port = int(os.getenv("JARVIS_REMOTE_PORT", "8765"))
-                allow_lan = False
+                vpn = self._remote_vpn.address
+                options = {"port": port}
                 public = ""
-                if requested and not relay:
-                    warning = "The configured phone URL is invalid. Open Desktop & Branding to enter a private HTTPS origin."
-                if relay or cert and key:
-                    transport = relay or "local network over HTTPS"
-                    confirmation = QMessageBox.question(
-                        self.ui._win, "Enable JARVIS phone access",
-                        f"Open phone pairing for 10 minutes via {transport}?\n\n"
-                        "Paired devices can view status, show the dashboard, pause commands, lock the PC, and launch permitted apps.",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-                    )
-                    approved = confirmation == QMessageBox.StandardButton.Yes
-                    if approved and relay:
-                        public = relay
-                    elif approved:
-                        import socket
+                warning = ""
+                if manual and not relay and mode in {"auto", "relay"}:
+                    warning = "The private phone URL is invalid. Enter the HTTPS address from your relay in Desktop & Branding."
+                if relay and mode in {"auto", "relay"}:
+                    public, options["proxied"] = relay, True
+                elif vpn and mode in {"auto", "vpn"}:
+                    public = f"http://{vpn}:{port}/"
+                    options["vpn_address"] = vpn
+                elif cert and key and mode in {"auto", "lan"}:
+                    host = os.getenv("JARVIS_LAN_HOST", "").strip()
+                    if not host:
+                        host = lan_ipv4()
+                    try:
+                        address = ip_address(host.strip("[]"))
+                    except ValueError:
+                        if host.casefold() == "localhost" or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+                            raise ValueError("JARVIS_LAN_HOST must match the certificate hostname.")
+                    else:
+                        if address.is_loopback or address.is_unspecified:
+                            raise ValueError("JARVIS_LAN_HOST must be an address the phone can reach.")
+                        host = f"[{address}]" if address.version == 6 else str(address)
+                    public = f"https://{host}:{port}/"
+                    options.update(allow_lan=True, certfile=cert, keyfile=key)
+                elif mode == "vpn":
+                    warning = "No connected Tailscale adapter detected. Join the same private network on both devices and reopen Remote Access."
+                elif mode == "relay" and not warning:
+                    warning = "Enter a private HTTPS address or configure Tailscale Serve for the selected local port."
+                elif mode == "lan":
+                    warning = "Direct Wi-Fi requires JARVIS_TLS_CERT and JARVIS_TLS_KEY in your .env file."
 
-                        host = os.getenv("JARVIS_LAN_HOST", "").strip()
-                        if host and not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
-                            raise ValueError("JARVIS_LAN_HOST must be a DNS name or IPv4 address.")
-                        if not host:
-                            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                                sock.connect(("192.0.2.1", 80))
-                                host = sock.getsockname()[0]
-                        public = f"https://{host}:{port}/"
-                        allow_lan = True
-                if not public and not warning:
-                    warning = ("This session is available on this PC. In Desktop & Branding, set a private HTTPS phone URL, "
-                               "or configure a trusted certificate for Wi-Fi pairing.")
+                if public:
+                    description = ("This address works only on your authorized Tailscale VPN. "
+                                   "The browser uses HTTP inside the encrypted private network."
+                                   if options.get("vpn_address") else "Use this address on your approved private network.")
+                    answer = QMessageBox.question(
+                        self.ui._win, "Start private phone access",
+                        f"{public}\n\n{description}\n\n"
+                        "Paired devices can view status, control JARVIS, and launch permitted apps. "
+                        "Allow pairing for 10 minutes?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if answer != QMessageBox.StandardButton.Yes:
+                        public, options = "", {"port": 0}
+                        warning = "Private access was declined. This address is for the JARVIS PC only."
+                else:
+                    options["port"] = 0
                 try:
-                    options = {"port": port, "allow_lan": allow_lan, "certfile": cert or None, "keyfile": key or None}
-                    if public and not allow_lan:
-                        options["proxied"] = True
                     token = self.remote.start(**options)
                 except (OSError, ValueError) as exc:
-                    if not allow_lan:
+                    if not public:
                         raise
                     public = ""
-                    warning = f"Direct HTTPS could not start ({type(exc).__name__}). Check the certificate or use a private relay."
-                    token = self.remote.start(port=port)
-                base = public or f"http://127.0.0.1:{self.remote.port}/"
-                self._remote_public_base = base
+                    label = "Port is busy or the network address is unavailable."
+                    if options.get("allow_lan"):
+                        label = "Check the TLS certificate, private key, and Windows network port."
+                    warning = f"Could not start this phone route ({type(exc).__name__}). {label}"
+                    token = self.remote.start(port=0)
+                self._remote_public_base = public or f"http://127.0.0.1:{self.remote.port}/"
+                self._remote_warning = warning or ("" if public else
+                    "PC-only preview. Join the same private Tailscale network on both devices, or configure a trusted HTTPS route. "
+                    "Stop this session and reopen Remote Access after setup.")
             if not token:
                 return None
-            auto = base + "#pair=" + urllib.parse.quote(token)
-            if warning:
-                self.ui.write_log("REMOTE: " + warning)
-            return base, token, auto, base, warning, self.remote.token_expires_at
-        except Exception as exc:
-            self.ui.write_log("REMOTE: Could not start the companion (" + type(exc).__name__ + ").")
+            base = self._remote_public_base or f"http://127.0.0.1:{self.remote.port}/"
+            auto = "" if urllib.parse.urlsplit(base).hostname == "127.0.0.1" else base + "#pair=" + urllib.parse.quote(token)
+            if self._remote_warning:
+                self.ui.write_log("REMOTE: " + self._remote_warning)
+            return base, token, auto, base, self._remote_warning, self.remote.token_expires_at
+        except (OSError, ValueError) as exc:
+            self.ui.write_log("REMOTE: Could not start the companion — " + str(exc))
             return None
 
     def _context(self, query="", conversation=None):
@@ -1150,10 +1221,8 @@ def main():
     bridge = JarvisBridge(ui)
     preferences = ui._win._dashboard.preferences
     if preferences.startup_voice and not ui.muted:
-        from memory.config_manager import get_provider_config
-
-        bridge._voice.speak(local_greeting(preferences.address) + " JARVIS is ready.",
-                            selection=("system-tts", get_provider_config("system-tts")))
+        bridge._voice.speak(startup_message(preferences, ui._win._assistant_name),
+                            selection=startup_selection(preferences))
     bridge._apply_desktop_preferences()
     if preferences.startup_sound:
         threading.Thread(target=bridge._voice.startup_chime, daemon=True, name='JarvisStartupSound').start()
