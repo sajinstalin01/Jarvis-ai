@@ -26,8 +26,8 @@ class FeatureHub:
             if "priority" not in columns: c.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
         self.file_manager = FileManager(audit=self.audit)
     @contextmanager
-    def db(self):
-        with closing(sqlite3.connect(self.dbpath, timeout=10)) as connection, connection:
+    def db(self, *, timeout=10):
+        with closing(sqlite3.connect(self.dbpath, timeout=timeout)) as connection, connection:
             connection.row_factory = sqlite3.Row
             yield connection
     def audit(self,a,r="ok"):
@@ -322,6 +322,15 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
         if not found: out.append("PASS · No obvious secret patterns in scanned tracked text (heuristic only).")
         out.append("Do not expose the authenticated HTTP remote API publicly.")
         self.audit("security.audit",str(found)); return "\n".join(out)
+    def dashboard_tasks(self, limit=3):
+        with self.db(timeout=0.025) as connection:
+            rows = connection.execute(
+                "SELECT title FROM tasks WHERE status='open' "
+                "ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, "
+                "COALESCE(due_at, '9999'), id LIMIT ?", (limit,),
+            ).fetchall()
+        return [row["title"] for row in rows]
+
     def tasks_list(self,due_only=False):
         """List local tasks; due checks are on-demand, not background polling."""
         with self.db() as c:

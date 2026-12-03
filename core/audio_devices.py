@@ -169,14 +169,14 @@ def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, w
                 block = frames[start:start + step]
                 stream.write(block)
                 if on_level and width == 2:
-                    on_level(_level(block))
+                    on_level(pcm_level(block))
         finally:
             stream.close()
             if on_level:
                 on_level(0.0)
 
 
-def _level(frames):
+def pcm_level(frames):
     squares = [sample * sample for (sample,) in struct.iter_unpack("<h", frames)]
     return min(1.0, math.sqrt(sum(squares) / max(1, len(squares))) / 8192)
 
@@ -205,7 +205,7 @@ def measure_input(device="", on_level=None):
             size = capture.rate // 20
             peak = 0.0
             for _ in range(60):
-                level = _level(capture.read(size))
+                level = pcm_level(capture.read(size))
                 peak = max(peak, level)
                 if on_level:
                     on_level(level)

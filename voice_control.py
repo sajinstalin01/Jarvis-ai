@@ -12,7 +12,7 @@ import re
 import threading
 from typing import Callable
 
-from core.audio_devices import WAKE_CHIME, measure_input, open_input, play_wave
+from core.audio_devices import WAKE_CHIME, measure_input, open_input, pcm_level, play_wave
 from core.studio_speech import render_studio
 from memory.config_manager import get_input_device, get_output_device
 from providers.registry import selected as selected_provider
@@ -61,14 +61,18 @@ class _CaptureCancelled(Exception):
 
 
 class _InterruptibleStream:
-    def __init__(self, stream, cancelled: threading.Event):
+    def __init__(self, stream, cancelled: threading.Event, on_level=None):
         self._stream = stream
         self._cancelled = cancelled
+        self._on_level = on_level
 
     def read(self, size: int) -> bytes:
         if self._cancelled.is_set():
             raise _CaptureCancelled
-        return self._stream.read(size)
+        data = self._stream.read(size)
+        if self._on_level:
+            self._on_level(pcm_level(data))
+        return data
 
 
 class _RecognitionSource(sr.AudioSource if sr is not None else object):
@@ -109,12 +113,15 @@ class VoiceController:
 
     def __init__(self, on_result: Callable[[str], None],
                  on_status: Callable[[str], None] = lambda _s: None,
-                 *, review_required: bool = False, on_level: Callable[[float], None] | None = None):
+                 *, review_required: bool = False, on_level: Callable[[float], None] | None = None,
+                 on_activity: Callable[[str, str], None] | None = None):
         self.on_result = on_result
         self.on_confirmation = None
         self.on_status = on_status
         self._review_required = review_required
         self._on_level = on_level
+        self._on_activity = on_activity
+        self._activity_states = {}
         self._state = threading.Condition()
         self._microphone_lock = threading.Lock()
         self._testing_microphone = False
@@ -271,6 +278,11 @@ class VoiceController:
         return not (self._closed.is_set() or self._muted or self._speaking or pending_review
                     or self._testing_microphone)
 
+    def _activity(self, channel: str, state: str) -> None:
+        if self._on_activity and self._activity_states.get(channel) != state:
+            self._activity_states[channel] = state
+            self._on_activity(channel, state)
+
     def _mic_loop(self) -> None:
         wake_model = None
         while True:
@@ -288,6 +300,7 @@ class VoiceController:
                 try:
                     self._capture_command(mode=command)
                 finally:
+                    self._activity("input", "READY")
                     with self._state:
                         self._capturing_command = None
                 continue
@@ -367,7 +380,8 @@ class VoiceController:
                 return
             with microphone as source:
                 original_stream = source.stream
-                source.stream = _InterruptibleStream(original_stream, self._cancel_capture)
+                source.stream = _InterruptibleStream(original_stream, self._cancel_capture, self._on_level)
+                self._activity("input", "LISTENING")
                 try:
                     if mode == "manual":
                         self._status("Calibrating the microphone. Wait for the prompt…")
@@ -382,9 +396,12 @@ class VoiceController:
                     audio = recognizer.listen(source, timeout=8, phrase_time_limit=15)
                 finally:
                     source.stream = original_stream
+                    if self._on_level:
+                        self._on_level(0.0)
 
             if self._cancel_capture.is_set():
                 return
+            self._activity("input", "PROCESSING")
             provider, settings = selected_provider("stt")
             provider = provider or os.getenv("JARVIS_STT_PROVIDER", "google").strip().lower()
             if provider in {"whisper", "offline"}:
@@ -474,11 +491,13 @@ class VoiceController:
         with self._state:
             if self._speech_paused:
                 self._speaking = False
+                self._activity("output", "PAUSED")
                 self._state.notify_all()
                 self._state.wait_for(lambda: not self._speech_paused or self._speech_cancelled(generation))
             if self._speech_cancelled(generation):
                 return False
             self._speaking = True
+            self._activity("output", "SPEAKING")
             return True
 
     def _play_studio(self, text, config, generation) -> bool:
@@ -486,6 +505,7 @@ class VoiceController:
             if self._speech_cancelled(generation):
                 return True
             self._studio_fetching = True
+        self._activity("output", "PROCESSING")
         try:
             try:
                 audio = render_studio(text, config)
@@ -499,6 +519,8 @@ class VoiceController:
                 return True
             self._status(f"Studio voice unavailable ({type(exc).__name__}). Using the system voice.")
             return False
+        finally:
+            self._activity("output", "READY")
         return True
 
     def _tts_loop(self) -> None:
@@ -604,10 +626,15 @@ class VoiceController:
                         engine.stop()
                     except Exception:
                         pass
+            if self._speech_paused:
+                self._activity("output", "PAUSED")
+            else:
+                self._activity("output", "SPEAKING" if local_item is not None and busy else "READY")
             with self._state:
                 if self._speaking and not busy and self._tts_queue.empty() and paused_item is None:
                     self._speaking = False
                     self._state.notify_all()
+        self._activity("output", "READY")
         if engine is not None:
             try:
                 engine.stop()

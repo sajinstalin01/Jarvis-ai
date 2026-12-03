@@ -38,6 +38,7 @@ class WakeListeningTests(unittest.TestCase):
     def setUp(self):
         self.events = queue.Queue()
         self.results = queue.Queue()
+        self.activities = queue.Queue()
         self.playing = threading.Event()
         engine = self.engine = Mock()
         engine.getProperty.return_value = []
@@ -45,7 +46,11 @@ class WakeListeningTests(unittest.TestCase):
         engine.isBusy.side_effect = self.playing.is_set
         engine.stop.side_effect = self.playing.clear
         self.start_patch(patch("voice_control.pyttsx3", SimpleNamespace(init=lambda: engine)))
-        self.controller = VoiceController(self.results.put, review_required=True)
+        self.controller = VoiceController(
+            self.results.put,
+            review_required=True,
+            on_activity=lambda channel, state: self.activities.put((channel, state)),
+        )
         self.start_patch(patch.dict("os.environ", {"JARVIS_STT_PROVIDER": "google"}))
         self.start_patch(patch("voice_control.play_wave"))
         self.start_patch(patch("voice_control.selected_provider", return_value=("", {})))
@@ -94,6 +99,22 @@ class WakeListeningTests(unittest.TestCase):
         self.controller.finish_review()
         self.check_events(("wake", "open"))
         self.load_model.assert_called_once()
+
+    def test_hud_gets_live_input_level_and_returns_to_idle_after_capture(self):
+        levels = []
+        self.controller._on_level = levels.append
+        self.recognizer.listen.side_effect = lambda source, **_: source.stream.read(1024)
+        signal = b"\x00\x10" * 1024
+        with patch.object(FakeMicrophone, "read", return_value=signal):
+            self.controller.listen_once()
+            self.assertEqual(self.results.get(timeout=2), "time")
+            seen = []
+            while len(seen) < 3:
+                channel, state = self.activities.get(timeout=2)
+                if channel == "input":
+                    seen.append(state)
+            self.assertEqual(seen, ["LISTENING", "PROCESSING", "READY"])
+            self.assertEqual(levels, [0.5, 0.0])
 
     def test_push_to_talk_has_priority_and_mute_cancels_capture(self):
         recording = threading.Event()

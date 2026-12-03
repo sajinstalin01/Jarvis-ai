@@ -231,7 +231,8 @@ class JarvisBridge:
         self._voice_relay.confirmation_ready.connect(self._finish_spoken_confirmation, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.remote_action_requested.connect(self._remote_action_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice = VoiceController(self._voice_transcript, self._voice_status,
-                                      review_required=True, on_level=self.ui.set_audio_level)
+                                      review_required=True, on_level=self.ui.set_audio_level,
+                                      on_activity=self.ui.set_voice_activity)
         self._voice.on_confirmation = self._voice_relay.confirmation_ready.emit
         self._commands_paused = False
         self._command_generation = 0
@@ -261,6 +262,8 @@ class JarvisBridge:
         self.ui._win.stop_remote_session = self.remote.stop
         self.ui._win.on_voice_chat = self._voice.set_voice_chat
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
+        self.ui._win.dashboard_tasks = self._feature_hub.dashboard_tasks
+        self.ui._win._dashboard.refresh()
         self.ui.on_audio_device_change = self._voice.refresh_devices
         self.ui.get_plugins = self._feature_hub.plugin_ui_list
         self.ui.get_plugin_settings = self._feature_hub.plugin_settings
@@ -425,6 +428,7 @@ class JarvisBridge:
             text = "Speech stopped."
         elif action == "pause":
             self._commands_paused = True
+            self.ui.set_work_paused(True)
             self._voice.pause_speech()
             self._voice.finish_review()
             self.app_control.cancel_pending()
@@ -433,6 +437,7 @@ class JarvisBridge:
             text = "Commands and speech paused. Say or type ‘resume’ to continue."
         elif action == "resume":
             self._commands_paused = False
+            self.ui.set_work_paused(False)
             self._voice.resume_speech()
             pending, self._deferred_work = self._deferred_work, []
             for callback, args in pending:
