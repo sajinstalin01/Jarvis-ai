@@ -3852,7 +3852,7 @@ class RemoteKeyOverlay(QWidget):
 
         hint = ("PC-only preview. A phone cannot open this address."
                 if not auto_login_url
-                else "Scan with your phone’s camera, then tap Pair this device.")
+                else "Scan with your phone’s camera and open the link to pair.")
         lay.addWidget(_lbl(hint, 9, color=C.TEXT))
 
         if bind_error:
@@ -3908,7 +3908,10 @@ class RemoteKeyOverlay(QWidget):
             setup = QPushButton("Phone setup")
             setup.clicked.connect(configure)
             detail_row.addWidget(setup)
-        self._share_label = _lbl(f"Shared folder: {shared_name}" if shared_name else "Phone files: off", 9, color=C.TEXT)
+        file_status = f"Shared folder: {shared_name}" if shared_name else "Phone files: off"
+        if not share and auto_login_url:
+            file_status = "Phone files require HTTPS or a private VPN."
+        self._share_label = _lbl(file_status, 9, color=C.TEXT)
         lay.addWidget(self._share_label)
         if share:
             share_button = QPushButton("Share folder")
@@ -4141,6 +4144,7 @@ class MainWindow(QMainWindow):
         self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_voice_preview = None
+        self.on_weather_broadcast = None
         self.on_input_test = None
         self.memory_store = None
         self.remote_devices = None
@@ -5965,7 +5969,7 @@ class MainWindow(QMainWindow):
                                bind_error=berr, devices=self.remote_devices,
                                stop=self.stop_remote_session, expires_at=expires,
                                probe=self.on_remote_probe, configure=self._open_desktop_preferences,
-                               share=self.on_share_remote,
+                               share=self.on_share_remote if len(result) < 7 or result[6] else None,
                                shared_name=self.get_remote_shared_folder() if self.get_remote_shared_folder else '')
         ov.set_new_key_callback(self.rotate_remote_key or self.on_remote_clicked)
         ov.setGeometry(
@@ -6471,11 +6475,12 @@ class MainWindow(QMainWindow):
         dialog.saved.connect(self._update_brief_btn)
         dialog.open()
 
-    def _open_api_key_settings(self):
+    def _open_api_key_settings(self, *, provider=None):
         from settings_hub import ApiKeysDialog
 
-        dialog = ApiKeysDialog(self, lambda: self._command_sig.emit("api status"))
+        dialog = ApiKeysDialog(self, lambda: self._command_sig.emit("api status"), provider=provider)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.accepted.connect(self._dashboard.refresh_weather)
         dialog.open()
 
     def _refresh_credits(self):

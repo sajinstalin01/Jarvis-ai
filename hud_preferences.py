@@ -165,6 +165,8 @@ class HudSettings(QDialog):
                            ("style", "Assistant speaking style")):
             field = QLineEdit(getattr(current, key))
             field.setMaxLength(70)
+            if key == "city":
+                field.setPlaceholderText("Kochi,IN")
             add(key, title, field, field.text)
         zone = QLineEdit(current.timezone)
         zone.setPlaceholderText("Windows local time, or Asia/Kolkata")
@@ -185,7 +187,7 @@ class HudSettings(QDialog):
             ("reduce_motion", "Reduced motion"), ("startup", "Show startup sequence"),
             ("startup_voice", "Speak a startup greeting"), ("startup_sound", "Play the startup chime"),
             ("helmet", "Show the holographic helmet"), ("earth", "Show the Earth horizon"),
-            ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show weather for the configured city"),
+            ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show OpenWeather forecast"),
         ):
             field = QCheckBox(title)
             field.setChecked(getattr(current, key))

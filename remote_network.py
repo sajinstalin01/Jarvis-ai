@@ -1,6 +1,6 @@
 """Select and verify companion network addresses without changing the firewall or VPN."""
 from dataclasses import dataclass
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_address, ip_interface, ip_network
 import json
 import os
 from pathlib import Path
@@ -10,9 +10,10 @@ import ssl
 import subprocess
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 _VPN_V4 = ip_network("100.64.0.0/10")
+_LOCAL_V4 = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,46 @@ def lan_ipv4():
         return connection.getsockname()[0]
 
 
+def local_interface(value):
+    try:
+        interface = ip_interface(value)
+    except ValueError:
+        return None
+    return interface if interface.version == 4 and any(interface.network.subnet_of(net) for net in _LOCAL_V4) else None
+
+
+def discover_local_network(preferred=""):
+    """Select an active private IPv4 adapter for same-network pairing."""
+    import psutil
+
+    try:
+        adapters = psutil.net_if_stats()
+        addresses = psutil.net_if_addrs()
+    except (OSError, psutil.Error):
+        return None
+    try:
+        default = lan_ipv4()
+    except OSError:
+        default = ""
+    choices = []
+    for name, entries in addresses.items():
+        if name not in adapters or not adapters[name].isup:
+            continue
+        virtual = any(part in name.casefold() for part in ("virtual", "vmware", "vethernet", "docker", "loopback",
+                                                            "tailscale", "tap-", "tunnel", "bluetooth"))
+        for entry in entries:
+            if entry.family != socket.AF_INET or not entry.netmask:
+                continue
+            interface = local_interface(f"{entry.address}/{entry.netmask}")
+            if not interface or interface.network.prefixlen > 30:
+                continue
+            if preferred and entry.address == preferred:
+                return interface
+            if not preferred and not virtual:
+                choices.append((entry.address != default, name, interface))
+    return min(choices, default=(False, "", None))[2]
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -94,7 +135,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def probe_companion(base, expected):
     """Check the chosen URL without sending the pairing or device token."""
-    opener = build_opener(_NoRedirect())
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(base + "api/connection", timeout=4) as response:
             result = json.loads(response.read(1024))

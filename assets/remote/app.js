@@ -144,11 +144,11 @@ async function status(report = false) {
   }
 }
 
-element("pair-form").addEventListener("submit", async event => {
-  event.preventDefault();
+async function pairDevice() {
   const key = element("key").value.trim();
   if (!key) return;
   const submit = element("pair");
+  if (submit.disabled) return;
   submit.disabled = true;
   state("waiting", "Pairing…");
   try {
@@ -163,6 +163,11 @@ element("pair-form").addEventListener("submit", async event => {
   } finally {
     submit.disabled = false;
   }
+}
+
+element("pair-form").addEventListener("submit", event => {
+  event.preventDefault();
+  return pairDevice();
 });
 
 async function command(text) {
@@ -277,9 +282,10 @@ element("disconnect").addEventListener("click", async () => {
 const invite = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (invite) {
   forget();
-  history.replaceState({}, "", location.pathname);
+  try { history.replaceState({}, "", location.pathname); } catch {}
   element("key").value = invite;
-  message("Pairing key loaded. Name this phone if you want, then tap Pair this device.");
+  message("Connecting to JARVIS…");
+  pairDevice();
 } else if (token) {
   state("waiting", "Checking session…");
   status();

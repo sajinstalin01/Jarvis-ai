@@ -9,7 +9,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from hud_audio import analyze_pcm
-from hud_services import check_connections, fetch_weather, local_greeting
+from hud_services import check_connections, local_greeting
+from openweather import WeatherError, fetch_weather
 from jarvis_ai import ResponseCancelled, _collect_stream
 from jarvis_services import JarvisStore
 from startup_greeting import startup_message, startup_selection
@@ -96,9 +97,30 @@ class HolographicHudTests(TestCase):
         self.assertNotIn("status", data["gemini"])
 
     def test_weather_uses_the_configured_city_coordinates(self):
-        with patch("hud_services._get_json", side_effect=[
-            {"results": [{"latitude": 12.9, "longitude": 77.6, "name": "Bengaluru"}]},
-            {"current": {"temperature_2m": 26, "weather_code": 3}},
+        with patch("openweather._request", side_effect=[
+            [{"lat": 12.9, "lon": 77.6, "name": "Bengaluru", "country": "IN"}],
+            {"main": {"temp": 26, "humidity": 65}, "dt": 1_780_000_000, "timezone": 19800,
+             "wind": {"speed": 2.5}, "weather": [{"description": "broken clouds"}]},
+            {"list": [{"dt": 1_780_010_800, "main": {"temp": 28}, "pop": .4},
+                      {"dt": 1_780_000_000, "main": {"temp": 26, "temp_min": 25, "temp_max": 27}, "pop": 0}]},
         ]) as api:
-            self.assertEqual(fetch_weather("Bengaluru"), ("26 °C · Cloudy", "Bengaluru"))
-            self.assertEqual(api.call_args.args[1]["latitude"], 12.9)
+            report = fetch_weather("Bengaluru,IN", "test-openweather-key")
+            self.assertEqual((report.city, report.temperature, report.wind_kmh), ("Bengaluru, IN", 26, 9))
+            self.assertEqual(report.observed.utcoffset(), timedelta(hours=5, minutes=30))
+            self.assertEqual([point.temperature for point in report.forecast], [26, 28])
+            self.assertIn("40%", report.broadcast())
+            self.assertEqual([call.args[0] for call in api.call_args_list],
+                             ["/geo/1.0/direct", "/data/2.5/weather", "/data/2.5/forecast"])
+            self.assertEqual(api.call_args.args[1], {"lat": 12.9, "lon": 77.6, "units": "metric"})
+            self.assertEqual(api.call_args_list[0].args[1]["q"], "Bengaluru,IN")
+
+    def test_weather_preserves_observation_when_forecast_is_unavailable(self):
+        with patch("openweather._request", side_effect=[
+            [{"lat": 10, "lon": 76, "name": "Kochi"}],
+            {"main": {"temp": 0}, "dt": 1_780_000_000},
+            WeatherError("Forecast unavailable.", 429),
+        ]):
+            report = fetch_weather("Kochi", "test-openweather-key")
+        self.assertEqual(report.temperature, 0)
+        self.assertEqual(report.forecast, ())
+        self.assertEqual(report.forecast_error, "Forecast unavailable.")

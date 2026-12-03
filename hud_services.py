@@ -1,10 +1,7 @@
 """Bounded, read-only dashboard work performed outside the GUI thread."""
-import json
 import hashlib
 from datetime import datetime
 from time import monotonic
-from urllib.parse import urlencode
-from urllib.request import urlopen
 
 import psutil
 
@@ -106,27 +103,3 @@ def check_connections():
                               detail="Gemini credential verified. Preview voice to test synthesis."
                               if authenticated else rows["gemini"]["detail"])
     return rows
-
-
-def _get_json(endpoint, parameters):
-    with urlopen(endpoint + "?" + urlencode(parameters), timeout=5) as response:
-        return json.loads(response.read(256_000))
-
-
-def fetch_weather(city):
-    """Return the current model weather for an explicitly selected city."""
-    locations = _get_json("https://geocoding-api.open-meteo.com/v1/search",
-                          {"name": city, "count": 1, "language": "en"}).get("results", [])
-    if not locations:
-        raise ValueError("City not found")
-    point = locations[0]
-    report = _get_json("https://api.open-meteo.com/v1/forecast", {
-        "latitude": point["latitude"], "longitude": point["longitude"],
-        "current": "temperature_2m,weather_code", "timezone": "auto",
-    })
-    current = report["current"]
-    code = int(current["weather_code"])
-    condition = ("Clear" if code == 0 else "Cloudy" if code <= 3 else "Fog" if code <= 48 else
-                 "Drizzle" if code <= 57 else "Rain" if code <= 67 else "Snow" if code <= 77 else
-                 "Showers" if code <= 86 else "Thunderstorm")
-    return f"{current['temperature_2m']:.0f} °C · {condition}", point["name"]

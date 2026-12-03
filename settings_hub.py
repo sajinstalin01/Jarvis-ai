@@ -82,7 +82,7 @@ class CalendarSettingsDialog(QDialog):
 
 
 class ApiKeysDialog(QDialog):
-    def __init__(self, parent, check):
+    def __init__(self, parent, check, *, provider=None):
         super().__init__(parent)
         from core.api_key_manager import PROVIDERS, saved_api_keys
 
@@ -97,6 +97,7 @@ class ApiKeysDialog(QDialog):
         self._provider = QComboBox()
         for name, definition in PROVIDERS.items():
             self._provider.addItem(definition["title"], name)
+        self._provider.setCurrentIndex(max(0, self._provider.findData(provider)))
         form.addRow("Provider", self._provider)
         self._keys = QListWidget()
         self._keys.setMinimumHeight(120)

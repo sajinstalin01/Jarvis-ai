@@ -24,6 +24,7 @@ PROVIDERS = {
     "gemini": {"title": "Gemini", "env": "GEMINI_API_KEY", "legacy": ("gemini_api_key", "gemini")},
     "openai": {"title": "OpenAI", "env": "OPENAI_API_KEY", "legacy": ("openai_api_key",)},
     "elevenlabs": {"title": "ElevenLabs", "env": "ELEVENLABS_API_KEY", "legacy": ("elevenlabs_api_key",)},
+    "openweather": {"title": "OpenWeather", "env": "OPENWEATHER_API_KEY", "legacy": ("openweather_api_key",)},
 }
 ALIASES = {
     "google": "gemini", "google gemini": "gemini", "genai": "gemini",
@@ -304,6 +305,9 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
             request = Request("https://api.elevenlabs.io/v2/voices?page_size=1", headers={"xi-api-key": key})
             with urlopen(request, timeout=timeout) as response:
                 response.read(1024)
+        elif name == "openweather":
+            from openweather import probe_weather_key
+            probe_weather_key(key, timeout)
         return {"provider": title, "key": mask_api_key(key), "status": "VALID",
                 "detail": "Authenticated API request succeeded."}
     except Exception as exc:  # SDK/network error types differ by provider version.

@@ -100,6 +100,16 @@ class ApiKeyManagerTests(unittest.TestCase):
         self.assertEqual(get_api_keys("elevenlabs", config={}, env={"ELEVENLABS_API_KEY": "voice-key"}), ["voice-key"])
         self.assertEqual(get_api_keys("elevenlabs", config={}, env={"GEMINI_API_KEY": "text-key"}), [])
 
+    def test_openweather_uses_its_own_key_and_checks_authentication(self):
+        from openweather import WeatherError
+
+        self.assertEqual(get_api_keys("openweather", config={}, env={"OPENWEATHER_API_KEY": "weather-key"}), ["weather-key"])
+        with patch("openweather.probe_weather_key", side_effect=WeatherError("Rejected", 401)) as check:
+            result = probe_api_key("openweather", "weather-key")
+        self.assertEqual(result["status"], "INVALID")
+        self.assertNotIn("weather-key", str(result))
+        check.assert_called_once_with("weather-key", 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()

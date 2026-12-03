@@ -39,23 +39,25 @@ Python 3.11 was used to test the HUD. The **hud-next-generation** branch is avai
 
 ## Optional weather
 
-1. Open **Settings → HUD appearance**.
-2. Enter a **Weather city** such as `Kochi` and enable **Show weather for the configured city**.
-3. Save. JARVIS looks up the city and caches the Open-Meteo result. This needs internet access. The weather panel works without a separate install or API key.
+1. Sign in to OpenWeather and create a key under **API keys**. The current weather and 5-day/3-hour APIs are available in the free plan. [OpenWeather account](https://home.openweathermap.org/) · [Weather API plans](https://openweathermap.org/price)
+2. In JARVIS, open **API Management**, select **OpenWeather**, and save the key. **Save & check keys** can verify authentication. You can also set `OPENWEATHER_API_KEY` in a local `.env`.
+3. Under **Settings → HUD appearance**, enter a **Weather city** such as `Kochi,IN`, enable **Show OpenWeather forecast**, and save. Use the country code to distinguish cities with the same name.
+4. Select **Forecast** on the dashboard to see current conditions, a temperature chart for the next 24 hours, and a daily forecast with temperature ranges and precipitation chances when available. Select **Read aloud** for a spoken summary.
 
-Turn the switch off to stop weather lookups. [Open-Meteo API documentation](https://open-meteo.com/en/docs)
+Newly created keys can take time to activate. If OpenWeather briefly becomes unreachable, JARVIS keeps the last report visible and labels it. Turn weather off to stop scheduled lookups. [OpenWeather API key guide](https://openweathermap.org/appid)
 
 ## Phone companion setup
 
-On the PC, open **Controls → Remote Access** and approve phone access when prompted. Scan the displayed QR code with your phone camera, open the link in its browser, and tap **Pair this device**. Each browser gets its own session credential. Keep JARVIS open during the session, which lasts ten minutes.
+On the PC, open **Controls → Remote Access** and approve phone access when prompted. Scan the displayed QR code with your phone camera and open the link to pair automatically. You can also open the address and enter the key manually. Each browser gets its own session credential. Keep JARVIS open during the session, which lasts ten minutes.
 
 Choose a route in **Settings → Desktop & Branding → Phone network**.
 
+- **Direct local Wi-Fi** works without a VPN or a certificate. Connect the PC and phone to the same trusted local network. The PC can use Ethernet if it shares the phone's Wi-Fi subnet. This option uses unencrypted HTTP for companion controls. File sharing requires HTTPS or a private VPN. If Windows asks, allow Python on the **Private** network profile. Pairing may fail on guest Wi-Fi that blocks traffic between devices.
 - **Private Tailscale VPN** works from Wi-Fi or mobile data when your phone and PC are signed in to the same private Tailscale network and its access rules allow the connection. Install and connect Tailscale on both devices. **Automatic** can detect the PC's Tailscale connection. If JARVIS displays an `http://100.x.x.x` address, it listens on the Tailscale adapter and Tailscale encrypts traffic inside the tunnel. [Tailscale quickstart](https://tailscale.com/docs/how-to/quickstart)
 - **Private HTTPS relay** can use Tailscale Serve. On the PC, run `tailscale serve --bg http://127.0.0.1:8765` and follow its prompts. **Automatic** detects an existing private Serve address that points to the configured JARVIS port. For a different private relay, forward to the same loopback address and save its HTTPS origin in **Private phone access URL**. Keep relay access restricted to the intended devices. [Tailscale Serve setup](https://tailscale.com/docs/reference/tailscale-cli/serve)
 - **Direct Wi-Fi HTTPS** needs both devices on a network that permits devices to connect to one another. Set `JARVIS_TLS_CERT` and `JARVIS_TLS_KEY` in `.env` to a certificate and key trusted by the phone, and set `JARVIS_LAN_HOST` to the certificate’s hostname. Restart JARVIS and approve remote access. If required, allow the chosen port on your Windows Private network profile. The default is 8765.
 
-**Check link** verifies the address from the PC and reports common port, relay, or certificate failures. A `127.0.0.1` preview opens on the JARVIS PC. When the panel says **PC only**, set up one of the phone routes and reopen Remote Access to obtain a phone QR. If the PC check passes and the phone still gets a refusal or timeout, check that the phone VPN is connected or try another Wi-Fi network. Guest networks sometimes isolate connected devices. For an HTTPS warning, use the certificate's hostname and verify the phone trusts the issuer.
+**Check link** verifies the address from the PC and reports common port, relay, or certificate failures. If it passes and a phone still gets a refusal, check the Windows Private firewall profile and confirm both devices have joined the same network. If the phone upgrades HTTP automatically, use the displayed `http://` address or select an HTTPS route. On a PC with several adapters, set `JARVIS_LOCAL_IP` to the private IPv4 address shared with your phone and restart JARVIS. A `127.0.0.1` preview opens on the JARVIS PC. Reopen Remote Access after switching networks.
 
 **Stop Session** ends remote access. **Rotate Key** invalidates the previous pairing credentials. Start a new session after changing routes.
 
@@ -71,7 +73,8 @@ For a paired phone, click **Share folder** on the PC before using **Shared files
 | --- | --- |
 | **command_dashboard.py**, **hud_graphics.py**, **hud_effects.py**, **hud_preferences.py** | Dashboard layout, reactor, animation clock, boot overlay, themes, and editable controls |
 | **assets/hologram-portrait.svg**, **assets/hologram-helmet.svg**, **assets/hologram-globe.svg** | Original editable vector artwork. The existing command-horizon artwork is a static fallback |
-| **hud_audio.py**, **hud_services.py**, **hud_recording.py** | FFT analysis, system and provider data, weather, and user-initiated screen capture |
+| **hud_audio.py**, **hud_services.py**, **hud_recording.py** | FFT analysis, system and provider data, and user-initiated screen capture |
+| **openweather.py**, **hud_weather.py** | OpenWeather integration, plotted forecast, and spoken weather briefing |
 | **hud_chat.py**, **jarvis_ai.py**, **providers/openai_chat.py** | Conversation UI, threaded streaming, cancellations, and optional OpenAI transport |
 | **jarvis.py**, **ui.py**, **voice_control.py**, **core/audio_devices.py** | Existing Windows application, Qt signals, recordings, and speech integration |
 | **startup_greeting.py**, **hud_preferences.py** | Time-zone selection, startup messages, and startup voice preferences |

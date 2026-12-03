@@ -54,13 +54,14 @@ class DesktopPreferencesDialog(QDialog):
         self._relay.setPlaceholderText("https://your-pc.example.ts.net/")
         form.addRow("Private phone access URL", self._relay)
         self._transport = QComboBox()
-        for title, mode in (("Automatic", "auto"), ("Private Tailscale VPN", "vpn"),
+        for title, mode in (("Automatic", "auto"), ("Direct local Wi-Fi", "direct"), ("Private Tailscale VPN", "vpn"),
                             ("Private HTTPS relay", "relay"), ("Direct Wi-Fi HTTPS", "lan"),
                             ("This PC only", "local")):
             self._transport.addItem(title, mode)
         self._transport.setCurrentIndex(max(0, self._transport.findData(settings.get("remote_transport"))))
         form.addRow("Phone network", self._transport)
-        relay_help = QLabel("Automatic detects an existing Tailscale route. Stop any open session before changing how phones connect.")
+        relay_help = QLabel("Automatic prefers an available private VPN or HTTPS route, then tries the local network. "
+                            "Stop any open session before changing how phones connect.")
         relay_help.setWordWrap(True)
         form.addRow(relay_help)
         self._error = QLabel()

@@ -140,7 +140,7 @@ from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer, relay_origin
-from remote_network import PrivateVpn, discover_private_vpn, lan_ipv4, probe_companion
+from remote_network import PrivateVpn, discover_local_network, discover_private_vpn, lan_ipv4, probe_companion
 from jarvis_services import JarvisStore, SAFE_WEBSITES, developer_diagnostics, parse_reminder_command, system_metrics
 from voice_control import VoiceController
 
@@ -269,6 +269,7 @@ class JarvisBridge:
         self.ui.wake_get_state = self._wake_state
         self.ui._win.on_mute_changed = self._voice.set_muted
         self.ui._win.on_voice_preview = self._voice.preview
+        self.ui._win.on_weather_broadcast = self._voice.speak
         self.ui._win.on_voice_catalog = lambda: self._voice.available_voices
         self.ui._win.on_cancel_listening = self._voice.cancel_capture
         self.ui._win.on_input_test = self._voice.test_microphone
@@ -648,6 +649,13 @@ class JarvisBridge:
                         host = f"[{address}]" if address.version == 6 else str(address)
                     public = f"https://{host}:{port}/"
                     options.update(allow_lan=True, certfile=cert, keyfile=key)
+                elif mode in {"auto", "direct"}:
+                    interface = discover_local_network(os.getenv("JARVIS_LOCAL_IP", "").strip())
+                    if interface:
+                        public = f"http://{interface.ip}:{port}/"
+                        options["local_network"] = interface
+                    elif mode == "direct":
+                        warning = "No active private IPv4 address found. Connect this PC to your Wi-Fi or Ethernet network."
                 elif mode == "vpn":
                     warning = "No connected Tailscale adapter detected. Join the same private network on both devices and reopen Remote Access."
                 elif mode == "relay" and not warning:
@@ -656,9 +664,14 @@ class JarvisBridge:
                     warning = "Direct Wi-Fi requires JARVIS_TLS_CERT and JARVIS_TLS_KEY in your .env file."
 
                 if public:
-                    description = ("This address works only on your authorized Tailscale VPN. "
-                                   "The browser uses HTTP inside the encrypted private network."
-                                   if options.get("vpn_address") else "Use this address on your approved private network.")
+                    if options.get("local_network"):
+                        description = ("Connect your phone to the same trusted Wi-Fi. This direct link uses unencrypted HTTP. "
+                                       "File sharing requires private VPN or HTTPS. Allow Python on the Windows Private network if prompted.")
+                    elif options.get("vpn_address"):
+                        description = ("This address works only on your authorized Tailscale VPN. "
+                                       "The browser uses HTTP inside the encrypted private network.")
+                    else:
+                        description = "Use this address on your approved private network."
                     answer = QMessageBox.question(
                         self.ui._win, "Start private phone access",
                         f"{public}\n\n{description}\n\n"
@@ -685,7 +698,7 @@ class JarvisBridge:
                     token = self.remote.start(port=0)
                 self._remote_public_base = public or f"http://127.0.0.1:{self.remote.port}/"
                 self._remote_warning = warning or ("" if public else
-                    "PC-only preview. Join the same private Tailscale network on both devices, or configure a trusted HTTPS route. "
+                    "PC-only preview. Connect both devices to the same trusted Wi-Fi or private VPN. "
                     "Stop this session and reopen Remote Access after setup.")
             if not token:
                 return None
@@ -693,7 +706,7 @@ class JarvisBridge:
             auto = "" if urllib.parse.urlsplit(base).hostname == "127.0.0.1" else base + "#pair=" + urllib.parse.quote(token)
             if self._remote_warning:
                 self.ui.write_log("REMOTE: " + self._remote_warning)
-            return base, token, auto, base, self._remote_warning, self.remote.token_expires_at
+            return base, token, auto, base, self._remote_warning, self.remote.token_expires_at, not self.remote.local_direct
         except (OSError, ValueError) as exc:
             self.ui.write_log("REMOTE: Could not start the companion — " + str(exc))
             return None

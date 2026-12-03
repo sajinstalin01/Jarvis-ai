@@ -1,5 +1,6 @@
 """Layout and interaction for the JARVIS command dashboard."""
 from datetime import datetime
+from hashlib import sha256
 from sqlite3 import OperationalError
 from threading import Thread
 from time import monotonic
@@ -21,7 +22,10 @@ from hud_graphics import (
 )
 from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
 from hud_preferences import HudPreferences, HudSettings
-from hud_services import check_connections, fetch_weather, local_greeting, provider_details
+from core.api_key_manager import get_api_keys
+from hud_services import check_connections, local_greeting, provider_details
+from hud_weather import WeatherForecastDialog
+from openweather import WeatherError, fetch_weather
 from pc_library import DriveBrowser, InstalledAppsBrowser
 
 
@@ -90,7 +94,7 @@ class TitlePanel(Panel):
 
 class CommandDashboard(QWidget):
     connection_results = pyqtSignal(object)
-    weather_results = pyqtSignal(str, object)
+    weather_results = pyqtSignal(object, object, str)
     installed_apps = pyqtSignal(object)
 
     _ACTIONS = (
@@ -140,8 +144,12 @@ class CommandDashboard(QWidget):
         self._provider_rows = {}
         self._provider_busy = False
         self._provider_last = 0.0
-        self._weather_cache = {}
-        self._weather_pending = set()
+        self._weather_key = None
+        self._weather_pending = False
+        self._weather_report = None
+        self._weather_status = ""
+        self._weather_stamp = None
+        self._forecast_dialog = None
         self._event_lines = {}
         self._discovered = set()
         self._dock_running = ()
@@ -150,6 +158,9 @@ class CommandDashboard(QWidget):
         self._clock.frame.connect(self._animate)
         self.connection_results.connect(self._apply_connection_results)
         self.weather_results.connect(self._apply_weather)
+        self._weather_timer = QTimer(self)
+        self._weather_timer.timeout.connect(self.refresh_weather)
+        self._weather_timer.start(60_000)
         self.installed_apps.connect(self._apply_installed)
         self._backdrop = QPixmap(str(backdrop))
         self._backdrop_scaled = QPixmap()
@@ -412,7 +423,10 @@ class CommandDashboard(QWidget):
         time_box.addWidget(self.window_owner._date_lbl)
         self._weather = label("Weather unavailable", 8.5, SOFT)
         self._weather.setWordWrap(True)
-        time_box.addWidget(self._weather)
+        weather_row = QHBoxLayout()
+        weather_row.addWidget(self._weather, 1)
+        weather_row.addWidget(button("Forecast", "pulse", self._open_forecast, compact=True))
+        time_box.addLayout(weather_row)
         right_col.addWidget(clock)
 
         manage = button("Manage", "key", self.window_owner._open_api_key_settings, compact=True)
@@ -1126,36 +1140,78 @@ class CommandDashboard(QWidget):
             self._hardware.setStyleSheet("color:#FFC107;background:transparent")
 
     def refresh_weather(self):
-        if not self.preferences.weather_enabled:
-            self._weather.setText("Weather off · HUD settings")
-            return
         city = self.preferences.city
-        if not city:
-            self._weather.setText("Weather unavailable · set a city")
+        keys = get_api_keys("openweather")[:3] if self.preferences.weather_enabled and city else []
+        identity = (city, sha256("\0".join(keys).encode()).digest()) if keys else None
+        if identity != self._weather_key:
+            self._weather_key = identity
+            self._weather_report = self._weather_stamp = None
+            self._weather_status = ""
+        if not identity:
+            self._weather_status = ("Weather is off. Enable OpenWeather in HUD appearance." if not self.preferences.weather_enabled
+                                    else "Set a city in HUD appearance." if not city else "Add an OpenWeather key in API Management.")
+            self._display_weather()
             return
-        stamp, value = self._weather_cache.get(city, (0, None))
-        self._weather.setText(" · ".join(value) if value else f"{city} · Weather unavailable")
-        if city in self._weather_pending or (stamp and monotonic() - stamp < (900 if value else 120)):
+        interval = 300 if self._weather_status else 900
+        if self._weather_pending or (self._weather_stamp is not None and monotonic() - self._weather_stamp < interval):
             return
-        self._weather_pending.add(city)
+        self._weather_pending = True
+        self._weather_status = "Updating OpenWeather…"
+        self._display_weather()
 
         def worker():
+            report, error = None, ""
+            for key in keys:
+                try:
+                    report = fetch_weather(city, key)
+                    error = ""
+                    break
+                except WeatherError as exc:
+                    error = str(exc)
+                    if exc.code not in {401, 403}:
+                        break
             try:
-                result = fetch_weather(city)
-            except (OSError, KeyError, TypeError, ValueError):
-                result = None
-            try:
-                self.weather_results.emit(city, result)
+                self.weather_results.emit(identity, report, error)
             except RuntimeError:
                 pass
 
         Thread(target=worker, name="JarvisWeather", daemon=True).start()
 
-    def _apply_weather(self, city, data):
-        self._weather_pending.discard(city)
-        self._weather_cache[city] = monotonic(), data
-        if city == self.preferences.city:
+    def _apply_weather(self, identity, report, error):
+        self._weather_pending = False
+        if identity != self._weather_key:
             self.refresh_weather()
+            return
+        self._weather_stamp = monotonic()
+        self._weather_status = error
+        if report is not None:
+            self._weather_report = report
+        self._display_weather()
+
+    def _display_weather(self):
+        report = self._weather_report
+        status = self._weather_status
+        if report and status and self._weather_stamp is not None:
+            status = "Last available report · " + status
+        summary = f"{report.temperature:.0f} °C · {report.condition}" if report else status
+        self._weather.setText(summary)
+        self._weather.setToolTip(" · ".join(filter(None, (report.city if report else "", status))))
+        if self._forecast_dialog:
+            self._forecast_dialog.set_report(report, status)
+
+    def _open_forecast(self):
+        if self._forecast_dialog:
+            self._forecast_dialog.raise_()
+            return
+        win = self.window_owner
+        dialog = WeatherForecastDialog(win, win.on_weather_broadcast, self.open_preferences,
+                                       lambda: win._open_api_key_settings(provider="openweather"))
+        self._forecast_dialog = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: setattr(self, "_forecast_dialog", None))
+        self.refresh_weather()
+        self._display_weather()
+        dialog.show()
 
     def check_providers(self):
         if self._provider_busy:

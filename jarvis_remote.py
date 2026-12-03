@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -62,6 +63,15 @@ class _DualStackServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+class _LocalNetworkServer(ThreadingHTTPServer):
+    def __init__(self, interface, port, handler):
+        self.network = interface.network
+        super().__init__((str(interface.ip), port), handler)
+
+    def verify_request(self, request, client_address):
+        return ip_address(client_address[0]) in self.network
+
+
 def _platform(agent):
     for name in ("Android", "iPhone", "iPad", "Windows", "Macintosh", "Linux", "ChromeOS"):
         marker = "CrOS" if name == "ChromeOS" else name
@@ -106,6 +116,7 @@ class JarvisRemoteServer:
         self._expiry_timer = None
         self._devices = {}
         self._proxied = False
+        self.local_direct = False
         self.probe_id = ""
         self._files = None
 
@@ -114,6 +125,8 @@ class JarvisRemoteServer:
         with self._lock:
             if not self.running:
                 raise ValueError("Start a phone session before sharing a folder.")
+            if self.local_direct and share:
+                raise ValueError("File sharing needs HTTPS or a private VPN.")
             self._files = share
         return share.root.name if share else ""
 
@@ -171,15 +184,21 @@ class JarvisRemoteServer:
             self._devices.clear()
             return self.token
 
-    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None, *, proxied=False, vpn_address=""):
+    def start(self, allow_lan=False, port=8765, certfile=None, keyfile=None, *, proxied=False, vpn_address="",
+              local_network=None):
         with self._lock:
             if self.server is not None:
                 return self.token
             if vpn_address:
                 from remote_network import private_vpn_ipv4
-                if allow_lan or proxied or not private_vpn_ipv4(vpn_address):
+                if allow_lan or proxied or local_network or not private_vpn_ipv4(vpn_address):
                     raise ValueError("Choose a single validated private VPN address.")
-            self.host = "0.0.0.0" if allow_lan else vpn_address or "127.0.0.1"
+            if local_network:
+                from remote_network import local_interface
+                local_network = local_interface(str(local_network))
+                if not local_network or allow_lan or proxied:
+                    raise ValueError("Direct local pairing needs an IPv4 address on a private subnet.")
+            self.host = "0.0.0.0" if allow_lan else vpn_address or (str(local_network.ip) if local_network else "127.0.0.1")
             self.port = int(port)
             if (self.port == 0 and proxied) or (self.port and not 1024 <= self.port <= 65535):
                 raise ValueError("Remote-control port must be between 1024 and 65535.")
@@ -199,6 +218,16 @@ class JarvisRemoteServer:
 
                 def log_message(self, fmt, *args):
                     return
+
+                def parse_request(self):
+                    if not super().parse_request():
+                        return False
+                    if local_network:
+                        host, port = self.server.server_address
+                        if self.headers.get("Host") != f"{host}:{port}":
+                            self._send(400, {"ok": False, "error": "Open the private address shown by JARVIS."})
+                            return False
+                    return True
 
                 def _write(self, status, body, content_type):
                     self.send_response(status)
@@ -277,6 +306,9 @@ class JarvisRemoteServer:
                     device = self._bearer()
                     if not owner._authenticate(device):
                         self._reject()
+                        return
+                    if local_network:
+                        self._send(403, {"ok": False, "error": "File sharing needs HTTPS or a private VPN."})
                         return
                     with owner._lock:
                         # A browser receives its own token through pairing before seeing files.
@@ -374,7 +406,9 @@ class JarvisRemoteServer:
 
                 do_DELETE = do_PUT
 
-            if allow_lan and socket.has_dualstack_ipv6():
+            if local_network:
+                server = _LocalNetworkServer(local_network, self.port, Handler)
+            elif allow_lan and socket.has_dualstack_ipv6():
                 try:
                     server = _DualStackServer(("::", self.port), Handler)
                 except OSError:
@@ -390,6 +424,7 @@ class JarvisRemoteServer:
                 self.port = server.server_address[1]
                 self.scheme = "https" if allow_lan else "http"
                 self._proxied = proxied
+                self.local_direct = bool(local_network)
                 self.probe_id = secrets.token_urlsafe(16)
                 self.token = secrets.token_urlsafe(32)
                 self.token_expires_at = time.time() + SESSION_SECONDS
@@ -417,6 +452,7 @@ class JarvisRemoteServer:
             self.thread = None
             self._devices.clear()
             self._files = None
+            self.local_direct = False
             self.probe_id = ""
             timer, self._expiry_timer = self._expiry_timer, None
             if timer:

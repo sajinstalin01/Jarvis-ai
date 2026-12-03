@@ -6,8 +6,8 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
-from jarvis_remote import JarvisRemoteServer, relay_origin
-from remote_network import private_serve_origin, private_vpn_ipv4, probe_companion
+from jarvis_remote import JarvisRemoteServer, _LocalNetworkServer, relay_origin
+from remote_network import local_interface, private_serve_origin, private_vpn_ipv4, probe_companion
 
 
 class JarvisRemoteTests(unittest.TestCase):
@@ -64,6 +64,18 @@ class JarvisRemoteTests(unittest.TestCase):
     def test_private_route_check_matches_this_session_without_a_key(self):
         self.assertIn("verified", probe_companion(self.base + "/", self.remote.probe_id))
         self.assertIn("different service", probe_companion(self.base + "/", "another instance"))
+
+    def test_direct_local_network_accepts_only_the_private_subnet(self):
+        from types import SimpleNamespace
+
+        interface = local_interface("192.168.50.8/24")
+        server = SimpleNamespace(network=interface.network)
+        self.assertTrue(_LocalNetworkServer.verify_request(server, None, ("192.168.50.12", 1024)))
+        self.assertFalse(_LocalNetworkServer.verify_request(server, None, ("192.168.51.12", 1024)))
+        for unsafe in ("127.0.0.1/8", "8.8.8.8/24", "100.101.2.3/24", "192.168.51.12/0", "fe80::2/64"):
+            self.assertIsNone(local_interface(unsafe))
+            with self.assertRaises(ValueError):
+                JarvisRemoteServer(lambda _: None, dict).start(local_network=unsafe)
 
     def test_private_vpn_discovery_excludes_public_funnel_and_wrong_ports(self):
         host = "desktop.example.ts.net"
