@@ -24,6 +24,12 @@ class WhatsAppControlTests(unittest.TestCase):
         self.assertFalse(ok)
         open_url.assert_not_called()
 
+    def test_link_requires_an_actual_phone_number(self):
+        for value in ("Example 919876543210", "0123456789", "+1 234 567 8901 ext 4"):
+            self.assertEqual(whatsapp_control.number_chat_url(value, "Hi"), "")
+        self.assertEqual(whatsapp_control.number_chat_url("+91 98765 43210", "a/b & c"),
+                         "https://wa.me/919876543210?text=a%2Fb%20%26%20c")
+
 
 if __name__ == "__main__":
     unittest.main()

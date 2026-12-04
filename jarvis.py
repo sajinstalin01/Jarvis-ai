@@ -127,7 +127,7 @@ except (ImportError, OSError) as first_error:
 import ui as _ui_module
 from ui import JarvisUI, apply_realistic_theme, polish_window
 from font_manager import (get_font_settings, install_font_menu, load_custom_fonts)
-from open_command import parse_open_payload, safe_website_url
+from open_command import parse_app_followup, parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.action_suggestions import SYSTEM_INSTRUCTION, is_suggestion_candidate, parse_suggestion
@@ -154,9 +154,8 @@ CALENDAR_COMMANDS = {
 }
 try:
     # Reuse the existing safe app allow-list and arithmetic parser.
-    from jarvis_legacy import launch_app, safe_calculate, web_search
+    from jarvis_legacy import safe_calculate, web_search
 except Exception as exc:
-    launch_app = None
     def safe_calculate(expr):
         try:
             tree = ast.parse(expr, mode="eval")
@@ -786,6 +785,13 @@ class JarvisBridge:
 
     def _local_command(self, text, *, interpret=True):
         raw = text.strip()
+        followup = parse_app_followup(raw)
+        if followup:
+            if followup.web:
+                return self._open_target(followup.target, followup.query)
+            return self.app_control.perform_app_followup(followup)
+        if is_compound_app_request(raw):
+            return "Send one app action at a time, or ask to open an app and prepare an in-app search or draft."
         if interpret:
             raw = normalize_natural_command(raw) or raw
         p = raw.casefold()
@@ -831,6 +837,7 @@ class JarvisBridge:
                     "• Is Chrome already open?\n"
                     "• Bring Notepad to the front.\n"
                     "• Close the Calculator app.\n"
+                    "• Open WhatsApp and find contact Alex and draft message “I'm on my way”.\n"
                     "• Show open apps or check my computer.\n"
                     "• Show me the weather or read my daily briefing.\n"
                     "• Add a task to prepare tomorrow's demo.\n"
@@ -927,47 +934,29 @@ class JarvisBridge:
             for step in workflow["steps"]:
                 output.append(self._local_command(step) or "Done.")
             return "\n".join(output)
-        if p.startswith("launch "):
-            if not self.app_control.permissions.has("app_launch"):
-                return "App-launch permission is disabled. Use 'grant permission launch apps' to enable it."
-            if not launch_app: return "App launching helper is unavailable."
-            tail = raw[7:].strip()
-            m = re.fullmatch(r"(.+?)\s+search\s+(.+)", tail, flags=re.I)
-            app, query = (m.group(1), m.group(2)) if m else (tail, None)
-            ok, message = self.app_control.open_known_app(app, search_query=query)
-            return message
-        if p.startswith("open "):
-            target, query = parse_open_payload(raw[5:].strip())
-            if not target:
-                return "Use 'open <app or website>' or 'open <browser> search <query>'."
-
-            site_url = safe_website_url(target, query)
-            if site_url:
-                webbrowser.open(site_url)
-                return f"Opening {target}" + (f" and searching for '{query}'." if query else ".")
-
-            if not self.app_control.permissions.has("app_launch"):
-                return "App-launch permission is disabled. Use 'grant permission launch apps' to enable it."
-            if target.casefold() in {"settings", "system settings", "windows settings"}:
-                if launch_app:
-                    ok, message = launch_app("settings")
-                    return message
-
-            if not launch_app:
-                return "The app launcher is unavailable. You can still use 'search <query>'."
-            ok, message = self.app_control.open_known_app(target, search_query=query)
-            if ok:
-                return message
-            if query and "search syntax is for browsers" in message.casefold():
-                return (f"Couldn't search from '{target}'. {message} "
-                        "Use a browser name such as chrome, edge, firefox, or brave.")
-            return (f"Couldn't open '{target}'. {message}\n"
-                    f"Try 'launch {target}' or use 'search <query>' for a web search.")
+        if p.startswith(("open ", "launch ")):
+            verb, _, payload = raw.partition(" ")
+            target, query = parse_open_payload(payload)
+            return self._open_target(target, query, allow_site=verb.casefold() == "open")
         if p.startswith("search "):
             return web_search(raw[7:].strip()) if web_search else "Search helper unavailable."
         if p.startswith("calculate "):
             return safe_calculate(raw[10:].strip())
         return None
+
+    def _open_target(self, target, query=None, *, allow_site=True):
+        if not target:
+            return "Tell JARVIS which app or site to open."
+        site_url = safe_website_url(target, query) if allow_site else None
+        if site_url:
+            if not webbrowser.open(site_url):
+                return f"The browser could not open {target}."
+            return f"Opening {target}" + (f" and searching for '{query}'." if query else ".")
+        if not self.app_control.permissions.has("app_launch"):
+            return "App-launch permission is disabled. Enable Launch installed apps in JARVIS permissions."
+        if target.casefold() in {"system settings", "windows settings"}:
+            target = "settings"
+        return self.app_control.open_known_app(target, search_query=query)[1]
 
     def handle_command(self, text, *, voice_turn=False):
         """Route local actions on the Qt thread; keep network AI calls off it."""
@@ -1029,8 +1018,7 @@ class JarvisBridge:
         try:
             # Local PC actions may show dialogs or create Qt widgets, so run them
             # on the GUI thread. Provider/network calls are dispatched separately.
-            local = ("I can handle those app actions individually. Send them in the order you want them done."
-                     if is_compound_app_request(body) else self._local_command(routed or body or prompt, interpret=False))
+            local = self._local_command(routed or body or prompt, interpret=False)
             if local is not None:
                 try:
                     activity=(routed or prompt).strip().casefold()

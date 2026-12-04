@@ -21,9 +21,18 @@ def prepare_message(contact, message):
             "For direct wa.me links, use a verified international phone number and ask for confirmation first.")
 
 def open_number_chat(number, message=""):
-    digits = re.sub(r"\D", "", number)
-    if len(digits)<8 or len(digits)>15: return False,"Use a verified international phone number including country code."
-    url="https://wa.me/"+digits
-    if message: url+="?text="+quote(message)
-    webbrowser.open(url)
+    url = number_chat_url(number, message)
+    if not url:
+        return False, "Use a verified international phone number including country code."
+    if not webbrowser.open(url):
+        return False, "The browser could not open the WhatsApp chat link."
     return True,"Opened a WhatsApp draft link. Review recipient and message, then press Send yourself."
+
+
+def number_chat_url(number, message=""):
+    if not re.fullmatch(r"\+?[0-9 ()-]+", number.strip()):
+        return ""
+    digits = re.sub(r"\D", "", number)
+    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits):
+        return ""
+    return f"https://wa.me/{digits}" + ("?text=" + quote(message, safe="") if message else "")

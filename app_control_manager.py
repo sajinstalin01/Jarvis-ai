@@ -6,7 +6,8 @@ import re
 import urllib.parse
 import webbrowser
 
-from PyQt6.QtCore import QThread, QTimer
+from PyQt6.QtCore import QThread, QTimer, QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QMessageBox
 
 from app_permissions import (
@@ -17,6 +18,8 @@ from app_permissions import (
     type_text_into_foreground_window,
     validate_typing_text,
 )
+from open_command import messenger_name
+from whatsapp_control import number_chat_url
 
 try:
     from jarvis_legacy import _start_apps_index, launch_app
@@ -37,6 +40,7 @@ class AppControlManager:
         self.permissions = PermissionStore()
         self.voice_confirmation = None
         self._typing_generation = 0
+        self._followup_dialog = None
 
     def _confirm(self, title: str, detail: str) -> bool:
         window = getattr(self.ui, "_win", None)
@@ -61,6 +65,89 @@ class AppControlManager:
 
     def cancel_pending(self):
         self._typing_generation += 1
+        if self._followup_dialog is not None:
+            self._followup_dialog.close()
+
+    def perform_app_followup(self, request):
+        from app_followup_dialog import AppFollowupDialog
+
+        window = getattr(self.ui, "_win", None)
+        if window is None or QThread.currentThread() != window.thread():
+            return "Open the JARVIS desktop to prepare an in-app search or draft."
+        if not self.permissions.has("app_launch"):
+            return "App-launch permission is disabled. Enable Launch installed apps in JARVIS permissions."
+        if request.message and not self.permissions.has("draft_message"):
+            return "Draft permission is disabled. Use ‘grant permission prepare message drafts’ and approve it."
+        app = messenger_name(request.target) or request.target
+        if self._followup_dialog is not None:
+            self._followup_dialog.close()
+
+        def open_app():
+            opened, status = self.open_known_app(app)
+            if not opened and app == "WhatsApp" and self.permissions.has("app_launch"):
+                if QDesktopServices.openUrl(QUrl("https://web.whatsapp.com/")):
+                    return "Opened WhatsApp Web. Paste the contact in its search box."
+            return status
+
+        url = ""
+        if request.message and app == "WhatsApp" and request.query.startswith("+"):
+            url = number_chat_url(request.query, request.message)
+        elif request.message and app == "Telegram" and re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{3,31}", request.query):
+            url = "tg://resolve?" + urllib.parse.urlencode({"domain": request.query[1:], "text": request.message})
+
+        def open_chat():
+            if not self.permissions.has("draft_message") or not self.permissions.has("app_launch"):
+                return "Check Launch installed apps and Prepare message drafts in JARVIS permissions."
+            detail = f"Open {app} for {request.query} with this draft? Verify the recipient before sending."
+            if app == "WhatsApp":
+                detail += "\n\nThe approved link includes the draft text in its address."
+            if not self._confirm("Open identified chat", detail):
+                return "Chat opening cancelled."
+            if self._followup_dialog is not dialog:
+                return "The draft session has ended."
+            if QDesktopServices.openUrl(QUrl(url)):
+                return "Handed the draft link to the app. Review the recipient and message there."
+            return "The chat link could not open. You can still copy the contact and draft."
+
+        def type_draft():
+            if not (self.permissions.has("draft_message") and self.permissions.has("type_text")):
+                return "Enable Prepare message drafts and Type literal text in JARVIS permissions."
+            if not self._confirm("Type in selected chat", f"Open and verify the chat for {request.query} in {app}. "
+                                 "After approval, click its message box within five seconds."):
+                return "Typing cancelled."
+            if self._followup_dialog is not dialog:
+                return "The draft session has ended."
+            self._typing_generation += 1
+            generation = self._typing_generation
+            window.showMinimized()
+
+            def finish_typing():
+                if generation != self._typing_generation or self._followup_dialog is not dialog:
+                    return
+                if not (self.permissions.has("draft_message") and self.permissions.has("type_text")):
+                    dialog.set_feedback("Typing permission was revoked.")
+                    return
+                try:
+                    pids = {item.pid for item in self._matching_apps(app)}
+                    _, feedback = type_text_into_foreground_window(request.message, expected_pids=pids)
+                except (OSError, RuntimeError):
+                    feedback = "JARVIS could not verify the foreground app. Use Copy draft."
+                dialog.set_feedback(feedback)
+                self.ui.write_log("DRAFT: " + feedback)
+
+            QTimer.singleShot(5000, finish_typing)
+            return "Click the verified chat’s message box now."
+
+        literal_supported = (platform.system() == "Windows" and request.message
+                             and validate_typing_text(request.message)[0])
+        dialog = AppFollowupDialog(window, request, app, open_app(), open_app, open_chat if url else None,
+                                   type_draft if literal_supported else None)
+        self._followup_dialog = dialog
+        dialog.finished.connect(lambda _: setattr(self, "_followup_dialog", None))
+        dialog.show()
+        dialog.raise_()
+        return (f"{app} draft ready. Use Copy contact to find the person, then Copy draft to paste the message."
+                if request.message else f"{app} search ready. Use the panel to copy the search text.")
 
     def _type_if_current(self, text, generation):
         if generation == self._typing_generation:

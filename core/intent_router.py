@@ -4,6 +4,7 @@ This module only maps clear requests to existing local commands. It never runs s
 text or grants new operating-system permissions.
 """
 import re
+from open_command import has_app_followup, parse_app_followup, unquoted
 
 _POLITE_START = re.compile(
     r"^(?:please|could you|can you|would you mind|would you|will you|do me a favor and|kindly|"
@@ -22,15 +23,19 @@ _APP_ACTIONS = {
     "minimize": "minimize", "minimise": "minimize", "maximize": "maximize", "maximise": "maximize",
     "restore": "restore", "focus": "focus", "switch to": "focus", "go back to": "focus",
 }
-_APP_START = re.compile(r"^(?:open|launch|start|quit|close|exit|switch to|bring|pull up|run the app)\s+", re.I)
+_APP_START = re.compile(r"^(?:app launch|open|launch|start|quit|close|exit|switch to|bring|pull up|run the app)\s+", re.I)
 _APP_SEQUENCE = re.compile(
-    r"\b(?:and then|(?:then|and)\s+(?:open|launch|close|quit|start|switch|lock|restart|focus|bring|minimi[sz]e|maximi[sz]e))\b",
+    r"\b(?:and then|(?:then|and)\s+(?:open|launch|close|quit|start|switch|lock|restart|focus|bring|"
+    r"find|look up|type|write|draft|send|paste|press|click|minimi[sz]e|maximi[sz]e))\b",
     re.I,
 )
 
 
 def is_compound_app_request(text):
-    return bool(_APP_START.match(text) and (_APP_SEQUENCE.search(text) or ";" in text or "\n" in text))
+    if not _APP_START.match(text):
+        return False
+    masked = unquoted(text)
+    return bool(has_app_followup(text) or _APP_SEQUENCE.search(masked) or ";" in masked or "\n" in masked)
 
 
 def request_body(text, assistant="JARVIS"):
@@ -45,7 +50,8 @@ def request_body(text, assistant="JARVIS"):
             if word.casefold() in gerunds:
                 cleaned = f"{gerunds[word.casefold()]} {rest}"
         raw = cleaned
-    if not _LITERAL_PAYLOAD.match(raw):
+    followup = parse_app_followup(raw)
+    if not (_LITERAL_PAYLOAD.match(raw) or (followup and followup.message)):
         while (cleaned := _POLITE_END.sub("", raw, count=1)) != raw:
             raw = cleaned
     return raw.strip()
@@ -65,6 +71,8 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
     """Return a supported local command for clear natural-language requests."""
     raw = request_body(text, assistant)
     if not raw:
+        return None
+    if parse_app_followup(raw) or is_compound_app_request(raw):
         return None
     p = raw.casefold().strip(" .!?")
     direct = {

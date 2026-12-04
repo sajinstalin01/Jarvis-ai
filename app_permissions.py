@@ -35,8 +35,8 @@ PERMISSION_INFO = {
         "default": False,
     },
     "draft_message": {
-        "label": "Prepare WhatsApp/Telegram message drafts",
-        "description": "Open a share/draft link; you choose the recipient and press Send yourself.",
+        "label": "Prepare message drafts",
+        "description": "Stage a draft for a supported app or open a confirmed chat link. You verify the recipient and send.",
         "default": False,
     },
     "prepare_call": {
@@ -83,6 +83,7 @@ PERMISSION_ALIASES = {
     "send message": "draft_message",
     "send_message": "draft_message",
     "draft messages": "draft_message",
+    "prepare message drafts": "draft_message",
     "call": "prepare_call",
     "calls": "prepare_call",
     "make call": "prepare_call",
@@ -205,7 +206,7 @@ def validate_typing_text(value: str) -> tuple[bool, str]:
     return True, text
 
 
-def type_text_into_foreground_window(value: str) -> tuple[bool, str]:
+def type_text_into_foreground_window(value: str, *, expected_pids=None) -> tuple[bool, str]:
     """Type literal Unicode text into the current Windows foreground window.
 
     This does not send Enter, click controls, read the window, or run commands.
@@ -255,6 +256,12 @@ def type_text_into_foreground_window(value: str) -> tuple[bool, str]:
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return False, "No foreground window was detected; nothing was typed."
+        if expected_pids is not None:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value not in expected_pids:
+                return False, "The intended app was not in front. The draft is available in JARVIS."
         length = user32.GetWindowTextLengthW(hwnd)
         if length <= 0:
             return False, "The active window has no readable title; typing was cancelled for safety."
@@ -279,9 +286,13 @@ def type_text_into_foreground_window(value: str) -> tuple[bool, str]:
 
         user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         user32.SendInput.restype = wintypes.UINT
+        if user32.GetForegroundWindow() != hwnd:
+            return False, "The foreground window changed before typing. Try again when the message box is focused."
         sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
         if sent != len(inputs):
             return False, f"Windows accepted {sent} of {len(inputs)} keyboard events. Some or all text may be missing."
+        if expected_pids is not None:
+            return True, f"Typed {len(value)} characters into the selected app. Review the draft in the chat."
         return True, f"Typed {len(value)} characters into the foreground window '{title}'. No Enter key was pressed."
     except (AttributeError, OSError, ValueError, ctypes.ArgumentError) as exc:
         return False, f"Could not type text: {exc}"

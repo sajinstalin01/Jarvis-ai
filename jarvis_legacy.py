@@ -9,6 +9,7 @@ from jarvis_ai import generate_response
 from core.api_key_manager import load_environment_defaults
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
 from jarvis_remote import JarvisRemoteServer
+from open_command import is_web_browser
 try:
     import customtkinter as ctk
 except ImportError as exc:
@@ -312,11 +313,7 @@ def launch_app(name, search_query=None):
         "https://www.google.com/search?q=" + urllib.parse.quote(str(search_query).strip())
         if search_query and str(search_query).strip() else None
     )
-    browser_keys = {
-        "chrome", "googlechrome", "edge", "microsoftedge", "firefox",
-        "brave", "opera", "vivaldi", "arc",
-    }
-    if search_url and normalized_key not in browser_keys:
+    if search_url and not is_web_browser(requested):
         return False, "Search syntax is for browsers. Try: launch chrome search git"
 
     if platform.system() == "Windows":

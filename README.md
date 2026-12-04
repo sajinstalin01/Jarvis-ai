@@ -56,6 +56,8 @@ Type in the message box or use the microphone. For example, try “Could you ope
 
 Clear requests for supported actions are handled locally. For some less direct app requests, JARVIS may ask your configured chat provider to interpret the wording and show the suggested action for your approval. Closing an app requires confirmation and gives the app a chance to prompt you to save. Questions still go to your chat provider.
 
+“Open Chrome and search for Python tutorials” runs a web search. “Open WhatsApp and search contact name ‘Alex’ and type message ‘I’ll be there at six.’” opens the app and a panel with **Copy contact** and **Copy draft**. Search for the person in the app and verify the result. The panel also works for search and draft requests in other installed apps.
+
 ## Command shortcuts
 
 - `help`, `time`, `date`, `system info`
@@ -86,6 +88,7 @@ JARVIS has a local permission manager for supported desktop actions. Run `permis
 - `grant permission launch apps` and `revoke permission launch apps` control JARVIS app launching.
 - `grant permission type text` enables literal foreground typing. Every type action shows a confirmation, minimizes JARVIS, gives you 5 seconds to select the intended app and text field, then types plain text. It does not press Enter, click buttons, or send anything.
 - `draft message on whatsapp: Hello` or `draft message on telegram: Hello` opens a message-share/draft link after confirmation. The text is part of the URL and may remain in browser history. You choose the recipient, review the content, and tap Send yourself.
+- Enable **Prepare message drafts** with `grant permission prepare message drafts`. For an exact WhatsApp number in international format (starting with `+`) or a Telegram `@username`, the draft panel offers a direct chat link that requires approval. For named contacts, verify the chat yourself. On Windows, **Type in selected chat** requires the separate literal-typing permission and checks that the named desktop app is in front before inserting a single line. [WhatsApp Click to Chat](https://faq.whatsapp.com/5913398998672934/) · [Telegram public username links](https://core.telegram.org/api/links#public-username-links)
 - `prepare call on whatsapp` or `prepare call on telegram` opens that app after confirmation; you choose the contact and start the call manually.
 - `grant permission send message`, `grant permission call`, or `grant permission all` enables the relevant JARVIS-side capability after a confirmation dialog. Use `revoke permission <capability>` to turn one off, or `revoke permission all` to disable all app-control capabilities.
 
