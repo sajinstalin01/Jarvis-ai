@@ -7,6 +7,20 @@ from jarvis_ai import DEFAULT_GROQ_MODEL, generate_response, _gemini_contents
 
 
 class JarvisAITests(unittest.TestCase):
+    def test_explicit_ollama_selection_uses_only_local_provider(self):
+        from unittest.mock import patch
+        import jarvis_ai
+
+        with patch("providers.ollama_chat.request_chat", return_value=iter(["Local ", "response."])) as local, patch(
+            "core.api_key_manager.get_api_keys"
+        ) as cloud:
+            pieces = []
+            answer, provider = jarvis_ai.generate_response("Hello", primary="ollama", ollama_model="test:latest",
+                                                           on_delta=lambda piece, _: pieces.append(piece))
+        self.assertEqual((answer, provider), ("Local response.", "OLLAMA (test:latest)"))
+        self.assertEqual("".join(pieces), answer)
+        self.assertEqual(local.call_args.args[0], "test:latest")
+        cloud.assert_not_called()
     def test_default_groq_model_is_current_replacement(self):
         self.assertEqual(DEFAULT_GROQ_MODEL, "openai/gpt-oss-120b")
 

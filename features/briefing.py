@@ -13,6 +13,8 @@ class DesktopReport:
     scheduled: bool = False
     speak: bool = False
     generation: int | None = None
+    task_id: str = ""
+    state: str = "complete"
 
 
 def briefing_time(value) -> time:

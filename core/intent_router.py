@@ -144,6 +144,11 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
         "start remote server": "remote server start",
         "stop remote server": "remote server stop",
         "open remote access": "remote server start",
+        "open my project": "project open active",
+        "open my current project": "project open active",
+        "check my internet connection": "network diagnose",
+        "read what is on my screen": "vision read screen",
+        "read this error": "vision read screen",
     }
     if p in direct:
         return direct[p]
@@ -161,11 +166,16 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
     if p in direct:
         return direct[p]
     sentence = raw.rstrip(" .!?")
+    match = re.fullmatch(r"open (?:my |the )?(.+?) project", sentence, re.I)
+    if match:
+        return f"project open {match[1]}"
+    if re.fullmatch(r"(?:turn off|power down|switch off) (?:my |the )?(?:pc|computer|system|desktop)", sentence, re.I):
+        return "pc power shutdown"
     match = re.fullmatch(r"(shut down|restart|reboot|lock|sleep) (?:my |the )?(?:pc|computer|system)", sentence, re.I)
     if match:
         power = {"shut down": "shutdown", "reboot": "restart"}.get(match.group(1).casefold(), match.group(1).casefold())
         return f"pc power {power}"
-    match = re.fullmatch(r"(?:set|change|turn) (?:the |my )?volume(?: to)? (\d{1,3})(?: percent|%)?", sentence, re.I)
+    match = re.fullmatch(r"(?:set|change|turn|increase|reduce|lower|raise) (?:the |my )?volume(?: to)? (\d{1,3})(?: percent|%)?", sentence, re.I)
     if match and int(match.group(1)) <= 100:
         return "pc volume set " + match.group(1)
     match = re.fullmatch(r"(?:set|change) (?:the |my )?brightness(?: to)? (\d{1,3})(?: percent|%)?", sentence, re.I)

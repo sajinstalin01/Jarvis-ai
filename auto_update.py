@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,7 @@ def load_config() -> dict:
         "git_executable": "",
         "watch_interval_seconds": 300,
         "local_changes_policy": "stash_restore",
+        "require_signed_commit": False,
     }
     try:
         with CONFIG_PATH.open("r", encoding="utf-8") as handle:
@@ -128,6 +130,12 @@ def _check_clean_tree(config: dict, git_executable: str) -> bool:
         log("No origin remote is configured. Set it with: git remote add origin "
             "https://github.com/" + config["repository"] + ".git")
         return False
+    origin = rem.stdout.strip()
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+                         origin, re.I)
+    if not match or match[1].casefold() != config["repository"].casefold():
+        log("The origin URL does not match the configured GitHub repository. Update skipped.")
+        return False
 
     fetch = git(git_executable, "fetch", remote_name, branch)
     if fetch.returncode:
@@ -169,9 +177,12 @@ def _check_clean_tree(config: dict, git_executable: str) -> bool:
         save_state(local)
         return True
 
-    pull = git(git_executable, "pull", "--ff-only", remote_name, branch)
-    if pull.returncode:
-        log("Fast-forward update failed safely: " + (pull.stderr.strip() or pull.stdout.strip()))
+    if config.get("require_signed_commit") is True and git(git_executable, "verify-commit", remote).returncode:
+        log("Git could not verify the configured commit signature. Update skipped.")
+        return False
+    merged = git(git_executable, "merge", "--ff-only", remote)
+    if merged.returncode:
+        log("Fast-forward update failed safely: " + (merged.stderr.strip() or merged.stdout.strip()))
         return False
 
     new_head_result = git(git_executable, "rev-parse", "HEAD")

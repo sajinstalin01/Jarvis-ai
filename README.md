@@ -54,6 +54,8 @@ Linux/macOS: `bash run_linux_mac.sh`.
 
 Type in the message box or use the microphone. For example, try “Could you open Visual Studio Code?”, “Is Chrome already open?”, “Bring Notepad to the front”, or “Close the Calculator app”. **Enter** sends a typed request. **Shift+Enter** adds a line.
 
+The development branch accepts sequences such as “Open Chrome, search for Python tutorials, then set my volume to 30 percent.” The Task Console shows each step, identifies what was verified, and lets you open the report in a Windows console. See the [development guide](docs/NEXT_GENERATION.md) for supported steps and setup.
+
 Clear requests for supported actions are handled locally. For some less direct app requests, JARVIS may ask your configured chat provider to interpret the wording and show the suggested action for your approval. Closing an app requires confirmation and gives the app a chance to prompt you to save. Questions still go to your chat provider.
 
 “Open Chrome and search for Python tutorials” runs a web search. “Open WhatsApp and search contact name ‘Alex’ and type message ‘I’ll be there at six.’” opens the app and a panel with **Copy contact** and **Copy draft**. Search for the person in the app and verify the result. The panel also works for search and draft requests in other installed apps.

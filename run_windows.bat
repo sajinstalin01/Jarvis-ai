@@ -19,9 +19,11 @@ call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
 if errorlevel 1 echo Warning: pip upgrade failed; continuing...
 pip install -r requirements.txt
+if errorlevel 1 if /i "%~1"=="--install-only" exit /b 1
 if errorlevel 1 echo Warning: dependency installation failed; check the output above.
 
 if not exist .env if exist .env.example copy .env.example .env
+if /i "%~1"=="--install-only" exit /b 0
 
 if exist .git (
   echo.

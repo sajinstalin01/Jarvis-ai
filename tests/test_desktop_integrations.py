@@ -72,6 +72,36 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIn(":generateContent", first.full_url)
         self.assertIn("/interactions", second.full_url)
 
+    def test_gemini_switches_models_after_empty_audio_and_quota_error(self):
+        audio = base64.b64encode(WAKE_CHIME.read_bytes()).decode()
+        limit = HTTPError("https://generativelanguage.googleapis.com/", 429, "Limit", {}, io.BytesIO(b"{}"))
+        with patch("core.api_key_manager.get_api_keys", return_value=["fixture-key"]), patch(
+            "core.studio_speech._request", side_effect=[
+                {"output_audio": {"data": "broken"}}, limit, {"output_audio": {"data": audio}}
+            ]
+        ) as request:
+            self.assertEqual(render_studio("Ready.", {}), WAKE_CHIME.read_bytes())
+        self.assertEqual(len({entry.args[0] for entry in request.call_args_list}), 3)
+
+    def test_automatic_voice_can_use_elevenlabs_with_no_voice_id(self):
+        from core.elevenlabs_speech import _default_voice, render_elevenlabs
+        from providers.registry import speech_order
+
+        _default_voice.cache_clear()
+        self.addCleanup(_default_voice.cache_clear)
+        with patch("core.api_key_manager.get_api_keys", side_effect=lambda name: ["fixture-key"] if name == "elevenlabs" else []), patch(
+            "memory.config_manager.get_provider_config", return_value={}
+        ), patch("core.elevenlabs_speech.urlopen", side_effect=[
+            io.BytesIO(b'{"voices":[{"name":"George","category":"premade","voice_id":"voiceDefault123"}]}'),
+            io.BytesIO(b"\x01\0" * 8),
+        ]) as api:
+            self.assertEqual([name for name, _ in speech_order(("", {}))], ["elevenlabs-tts", "system-tts"])
+            self.assertEqual([name for name, _ in speech_order(("system-tts", {}))], ["system-tts"])
+            with wave.open(io.BytesIO(render_elevenlabs("Ready.", {}))) as speech:
+                self.assertEqual(speech.getnframes(), 8)
+        self.assertIn("/voiceDefault123?", api.call_args.args[0].full_url)
+        self.assertEqual(json.loads(api.call_args.args[0].data)["model_id"], "eleven_flash_v2_5")
+
     def test_provider_selection_round_trip_and_background_adapter(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(
             config_manager, "FILE", Path(directory) / "preferences.json"

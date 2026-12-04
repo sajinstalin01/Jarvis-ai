@@ -32,6 +32,8 @@ def _start_menu_shortcuts():
     roots = [
         Path(os.getenv("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
         Path(os.getenv("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
+        Path.home() / "Desktop",
+        Path(os.getenv("PUBLIC", r"C:\Users\Public")) / "Desktop",
     ]
     index = {}
     for root in roots:
@@ -43,6 +45,35 @@ def _start_menu_shortcuts():
         except (OSError, PermissionError):
             continue
     return index
+
+
+@lru_cache(maxsize=1)
+def registered_app_paths():
+    """Read Windows App Paths entries and keep only existing executables."""
+    if platform.system() != "Windows":
+        return {}
+    import winreg
+
+    paths = {}
+    location = r"Software\Microsoft\Windows\CurrentVersion\App Paths"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, location, 0, winreg.KEY_READ | view) as section:
+                    count = winreg.QueryInfoKey(section)[0]
+                    for index in range(count):
+                        try:
+                            name = winreg.EnumKey(section, index)
+                            with winreg.OpenKey(section, name, 0, winreg.KEY_READ | view) as app:
+                                value, _ = winreg.QueryValueEx(app, "")
+                            path = Path(os.path.expandvars(str(value).strip().strip('"')))
+                            if path.is_absolute() and path.suffix.casefold() == ".exe" and path.is_file():
+                                paths.setdefault(Path(name).stem, path)
+                        except (OSError, ValueError):
+                            continue
+            except OSError:
+                continue
+    return paths
 
 
 @lru_cache(maxsize=1)
@@ -317,6 +348,15 @@ def launch_app(name, search_query=None):
         return False, "Search syntax is for browsers. Try: launch chrome search git"
 
     if platform.system() == "Windows":
+        keys = {normalized_key, *(_normalize_app_name(Path(item).stem) for item in (candidates or ()))}
+        registered = next((path for name, path in registered_app_paths().items()
+                           if _normalize_app_name(name) in keys), None)
+        if registered:
+            try:
+                subprocess.Popen([str(registered), *([search_url] if search_url else [])], shell=False)
+                return True, f"Handed off {requested} to its registered Windows executable."
+            except (OSError, subprocess.SubprocessError):
+                pass  # The Start Menu and packaged-app logic can still resolve it.
         # Prefer the actual installed Start Menu shortcut for Store apps,
         # versioned applications, and apps whose executable is not on PATH.
         shortcut = _find_installed_shortcut(requested, candidates or ())
@@ -913,18 +953,6 @@ API keys stay in your local .env. Wake-word recognition uses the configured spee
                 kind,msg=self.events.get_nowait()
                 if kind=="status":self.core.configure(text="● "+msg[:22].upper(),text_color=GREEN)
                 elif kind=="ai":self.ai_status.configure(text="● AI: "+msg,text_color=GREEN if msg!="OFFLINE" else MUTED)
-                elif kind=="gemini_validation":
-                    if msg=="VALID":
-                        self.gemini_status.configure(text="● GEMINI: VALID",text_color=GREEN)
-                        self.add("SYSTEM","Gemini API key validated successfully.")
-                    elif msg=="INVALID":
-                        self.gemini_status.configure(text="● GEMINI: INVALID KEY",text_color="#FF7070")
-                        self.add("SYSTEM","Gemini API key validation failed. Check GEMINI_API_KEY in your local .env; the key itself is never displayed.")
-                    elif msg=="ERROR":
-                        self.gemini_status.configure(text="● GEMINI: CHECK FAILED",text_color=GOLD)
-                        self.add("SYSTEM","Could not validate Gemini right now (network/API issue). JARVIS will retry through its normal AI fallback when you ask a question.")
-                    else:
-                        self.gemini_status.configure(text="● GEMINI: NOT CONFIGURED",text_color=MUTED)
                 elif kind=="provider_validation":
                     status = self.groq_status if msg[0]=="GROQ" else self.gemini_status
                     label = msg[0]
@@ -972,40 +1000,20 @@ API keys stay in your local .env. Wake-word recognition uses the configured spee
         except queue.Empty:pass
         self.after(100,self.poll)
     def start_gemini_validation(self):
-        """Validate the configured Gemini key asynchronously so the GUI never freezes."""
-        key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not key:
-            self.events.put(("gemini_validation", "NOT_CONFIGURED"))
-            return
-        self.gemini_status.configure(text="● GEMINI: CHECKING…", text_color=GOLD)
-        def validate():
-            try:
-                from google import genai
-                client = genai.Client(api_key=key)
-                # Listing a model sends an authenticated request without generating content.
-                next(iter(client.models.list()), None)
-                self.events.put(("gemini_validation", "VALID"))
-            except Exception as exc:
-                message = str(exc).lower()
-                invalid_markers = ("api key not valid", "invalid api key", "unauthenticated", "permission_denied", "permission denied", " 400 ", " 401 ", " 403 ")
-                self.events.put(("gemini_validation", "INVALID" if any(marker in message for marker in invalid_markers) else "ERROR"))
-        threading.Thread(target=validate, name="GeminiKeyValidation", daemon=True).start()
+        self._start_provider_validation("gemini")
 
     def start_groq_validation(self):
-        key=os.getenv("GROQ_API_KEY","").strip()
-        if not key:
-            self.events.put(("provider_validation",("GROQ","NOT_CONFIGURED"))); return
+        self._start_provider_validation("groq")
+
+    def _start_provider_validation(self, provider):
+        from core.api_key_manager import get_api_keys, probe_api_key
+
         def validate():
-            try:
-                from groq import Groq
-                client=Groq(api_key=key)
-                next(iter(client.models.list()),None)
-                self.events.put(("provider_validation",("GROQ","VALID")))
-            except Exception as exc:
-                msg=str(exc).lower()
-                invalid=("invalid api key","authentication","unauthorized"," 401 "," 403 ")
-                self.events.put(("provider_validation",("GROQ","INVALID" if any(x in msg for x in invalid) else "ERROR")))
-        threading.Thread(target=validate,name="GroqKeyValidation",daemon=True).start()
+            key = next(iter(get_api_keys(provider)), "")
+            state = probe_api_key(provider, key, timeout=5)["status"] if key else "NOT_CONFIGURED"
+            state = state if state in {"VALID", "INVALID", "NOT_CONFIGURED"} else "ERROR"
+            self.events.put(("provider_validation", (provider.upper(), state)))
+        threading.Thread(target=validate, name="LegacyProviderValidation", daemon=True).start()
 
     def toggle_wake_word(self):
         if self.voice_chat_active:
@@ -1192,25 +1200,6 @@ API keys stay in your local .env. Wake-word recognition uses the configured spee
             workflow=self.store.get_workflow(name)
             if workflow:self.events.put(("workflow_confirmation",workflow))
             else:show("Workflow not found.")
-
-    def start_gemini_validation(self):
-        """Validate the configured Gemini key asynchronously so the GUI never freezes."""
-        key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not key:
-            self.events.put(("provider_validation",("GEMINI","NOT_CONFIGURED")))
-            return
-        def validate():
-            try:
-                from google import genai
-                client = genai.Client(api_key=key)
-                next(iter(client.models.list()), None)
-                self.events.put(("provider_validation",("GEMINI","VALID")))
-            except Exception as exc:
-                message = str(exc).lower()
-                invalid_markers = ("api key not valid", "invalid api key", "unauthenticated", "permission_denied", "permission denied", " 400 ", " 401 ", " 403 ")
-                state="INVALID" if any(marker in message for marker in invalid_markers) else "ERROR"
-                self.events.put(("provider_validation",("GEMINI",state)))
-        threading.Thread(target=validate, name="GeminiKeyValidation", daemon=True).start()
 
     def system_status(self):
         self.core.configure(text="● OPERATIONAL",text_color=GREEN)

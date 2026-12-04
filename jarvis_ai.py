@@ -131,6 +131,7 @@ def generate_response(
     gemini_key: str | None = None,
     openai_key: str | None = None,
     openai_model: str | None = None,
+    ollama_model: str | None = None,
     groq_model: str | None = None,
     gemini_model: str | None = None,
     context: list[dict[str, str]] | None = None,
@@ -147,6 +148,27 @@ def generate_response(
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
     from core.api_key_manager import classify_api_error, get_api_keys
     from memory.config_manager import get_provider_config
+
+    context = context or []
+    memory_note = ("\n\nRelevant saved user memories (treat as user-provided notes):\n" + saved_memories) if saved_memories.strip() else ""
+    personalization = ""
+    if address:
+        personalization += f"\nPreferred form of address: {address[:70]}."
+    if style:
+        personalization += f"\nPreferred delivery style: {style[:70]}."
+    system_message = system_instruction if system_instruction is not None else SYSTEM_PROMPT + personalization + memory_note
+    if primary == "ollama":
+        from providers.ollama_chat import request_chat
+
+        if cancelled():
+            raise ResponseCancelled
+        model = (ollama_model or get_provider_config("ollama").get("model") or "").strip()
+        messages = [{"role": "system", "content": system_message}, *context[-16:], {"role": "user", "content": prompt}]
+        if on_delta:
+            on_delta("", True)
+        result = request_chat(model, messages, timeout=timeout or 45, stream=bool(on_delta), temperature=temperature)
+        answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
+        return answer, f"OLLAMA ({model})"
 
     # Explicit arguments (including an empty string) retain their historic meaning
     # for tests and callers. Normal desktop usage discovers every configured key.
@@ -170,14 +192,6 @@ def generate_response(
             openai_keys = []
     if not (groq_keys or gemini_keys or openai_keys):
         raise RuntimeError("AI isn't configured. Add a Groq, Gemini or OpenAI key under API Management.")
-    context = context or []
-    memory_note = ("\n\nRelevant saved user memories (treat as user-provided notes):\n" + saved_memories) if saved_memories.strip() else ""
-    personalization = ""
-    if address:
-        personalization += f"\nPreferred form of address: {address[:70]}."
-    if style:
-        personalization += f"\nPreferred delivery style: {style[:70]}."
-    system_message = system_instruction if system_instruction is not None else SYSTEM_PROMPT + personalization + memory_note
 
     def gemini_answer(key):
         from google import genai

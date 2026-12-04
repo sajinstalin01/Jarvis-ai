@@ -192,7 +192,7 @@ class WakeListeningTests(unittest.TestCase):
         release = threading.Event()
         played = threading.Event()
 
-        def render(*_):
+        def render(*_, **_kw):
             preparing.set()
             release.wait(2)
             return b"audio"

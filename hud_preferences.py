@@ -54,6 +54,8 @@ class HudPreferences:
     address: str = "Sir"
     city: str = ""
     weather_enabled: bool = False
+    task_console: bool = True
+    task_console_external: bool = False
     weather_provider: str = "auto"
     style: str = "Polished and concise"
     hidden: tuple = ()
@@ -192,6 +194,8 @@ class HudSettings(QDialog):
             ("startup_voice", "Speak a startup greeting"), ("startup_sound", "Play the startup chime"),
             ("helmet", "Show the holographic helmet"), ("earth", "Show the Earth horizon"),
             ("clock_24h", "Use a 24-hour clock"), ("weather_enabled", "Show weather forecast"),
+            ("task_console", "Open Task Console for new requests"),
+            ("task_console_external", "Open each completed report in a Windows console"),
         ):
             field = QCheckBox(title)
             field.setChecked(getattr(current, key))

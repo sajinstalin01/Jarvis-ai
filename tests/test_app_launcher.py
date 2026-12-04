@@ -15,6 +15,7 @@ import unittest
 from functools import lru_cache
 from pathlib import Path
 from unittest import mock
+from open_command import is_web_browser
 
 SOURCE = Path(__file__).resolve().parents[1] / "jarvis_legacy.py"
 _TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
@@ -37,6 +38,7 @@ _NODES = [
 _NS = {
     "os": os, "json": json, "platform": platform, "shutil": shutil, "subprocess": subprocess,
     "urllib": urllib, "webbrowser": webbrowser, "Path": Path, "lru_cache": lru_cache,
+    "registered_app_paths": lambda: {}, "is_web_browser": is_web_browser,
 }
 exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(SOURCE), "exec"), _NS)
 
@@ -154,6 +156,15 @@ class AppLauncherRegressionTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not found", message)
         popen.assert_not_called()
+
+    def test_registered_executable_accepts_browser_query_as_one_argument(self):
+        executable = Path("C:/Apps/Chrome.exe")
+        with mock.patch.object(platform, "system", return_value="Windows"), mock.patch.dict(
+            _NS, {"registered_app_paths": lambda: {"Chrome": executable}}
+        ), mock.patch.object(subprocess, "Popen") as popen:
+            ok, result = _NS["launch_app"]("Chrome", search_query="Python tutorials")
+        self.assertTrue(ok, result)
+        popen.assert_called_once_with([str(executable), "https://www.google.com/search?q=Python%20tutorials"], shell=False)
 
 
 if __name__ == "__main__":

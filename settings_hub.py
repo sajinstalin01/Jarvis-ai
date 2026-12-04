@@ -254,8 +254,10 @@ class EngineSettingsDialog(QDialog):
         form.addRow("System speech speed · 90–280 WPM", self._rate)
         form.addRow("System speech volume · 0–100", self._volume)
         self._eleven_voice = QLineEdit(eleven.get("voice_id", ""))
-        self._eleven_model = QLineEdit(eleven.get("model", "eleven_multilingual_v2"))
-        form.addRow("Authorized ElevenLabs voice ID", self._eleven_voice)
+        from core.elevenlabs_speech import DEFAULT_MODEL as ELEVEN_DEFAULT
+        self._eleven_model = QLineEdit(eleven.get("model") or ELEVEN_DEFAULT)
+        self._eleven_voice.setPlaceholderText("Choose automatically from your accessible default voices")
+        form.addRow("ElevenLabs voice ID (optional)", self._eleven_voice)
         form.addRow("ElevenLabs model", self._eleven_model)
         self._llm_enabled = QCheckBox("Allow this AI provider")
         self._llm_enabled.setChecked(self._get_settings(self._selectors["llm"].currentData()).get("enabled", True))
@@ -283,11 +285,11 @@ class EngineSettingsDialog(QDialog):
         self._model.setText(self._get_settings(selection).get("model", ""))
 
     def _update_speech_hint(self):
-        studio = self._selectors["tts"].currentData() == "studio-tts"
-        self._voice.setEnabled(studio)
-        self._studio_model.setEnabled(studio)
-        message = ("Studio voice sends reply text to Gemini and uses your configured Gemini API key."
-                   if studio else "The system voice uses your operating system’s default speakers.")
+        selection = self._selectors["tts"].currentData()
+        self._voice.setEnabled(selection != "system-tts")
+        self._studio_model.setEnabled(selection != "system-tts")
+        message = ("The system voice runs locally." if selection == "system-tts" else
+                   "Configured cloud voices receive the reply text. Automatic mode tries ElevenLabs, Gemini, then system speech.")
         self._speech_hint.setText(message)
 
     def _load_provider_enabled(self):
@@ -309,8 +311,12 @@ class EngineSettingsDialog(QDialog):
                 "model": self._studio_model.currentText().strip()}
 
     def _play_preview(self):
-        selected = self._selectors["tts"].currentData() or "system-tts"
-        self._preview(selected, self._engine_configs().get(selected, {}))
+        selected = self._selectors["tts"].currentData()
+        configs = self._engine_configs()
+        if not selected:
+            from providers.registry import speech_order
+            selected = speech_order(("", {}))[0][0]
+        self._preview(selected, configs.get(selected, {}))
 
     def _save(self):
         import re

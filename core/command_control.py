@@ -3,11 +3,12 @@
 _ACTIONS = {
     "pause": "pause", "pause commands": "pause", "pause command": "pause", "pause messages": "pause",
     "resume": "resume", "resume commands": "resume", "resume command": "resume", "resume messages": "resume",
+    "wait": "pause", "emergency stop": "stop", "stop all active tasks": "stop", "stop listening": "stop listening",
     "stop": "stop", "stop command": "stop", "cancel command": "stop", "cancel draft": "stop",
     "cancel message": "stop", "stop messages": "stop", "stop work": "stop",
     "pause speech": "pause speech", "pause speaking": "pause speech", "pause voice": "pause speech",
     "resume speech": "resume speech", "resume speaking": "resume speech", "resume voice": "resume speech",
-    "stop speech": "stop speech", "stop speaking": "stop speech", "stop voice": "stop speech",
+    "stop speech": "stop speech", "stop speaking": "stop speech", "stop voice": "stop speech", "stop talking": "stop speech",
 }
 
 HANDS_FREE_DIRECT = frozenset({

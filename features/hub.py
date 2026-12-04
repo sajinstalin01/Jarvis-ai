@@ -172,6 +172,22 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
             return pytesseract.image_to_string(Image.open(p)).strip()[:7000] or "No readable text detected."
         except ImportError: return "OCR requires Pillow, pytesseract, and the Tesseract OCR application."
         except Exception as e: return f"OCR failed: {e}"
+
+    def read_current_screen(self):
+        """Read a single desktop frame locally without saving or uploading it."""
+        try:
+            from PIL import ImageGrab
+            import pytesseract
+        except ImportError:
+            return False, "Install pytesseract and the Tesseract application to read the screen."
+        try:
+            with ImageGrab.grab() as frame:
+                text = pytesseract.image_to_string(frame, timeout=8).strip()
+        except pytesseract.TesseractNotFoundError:
+            return False, "Tesseract was not found. Add its executable to PATH and restart JARVIS."
+        except (OSError, RuntimeError, ValueError) as exc:
+            return False, f"Screen reading could not finish ({type(exc).__name__})."
+        return True, text[:7000] or "No readable text detected."
     def _walk(self,folder):
         p=Path(folder).expanduser()
         if not p.is_absolute(): p=self.root/p

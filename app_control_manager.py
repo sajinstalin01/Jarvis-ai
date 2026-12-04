@@ -22,9 +22,10 @@ from open_command import messenger_name
 from whatsapp_control import number_chat_url
 
 try:
-    from jarvis_legacy import _start_apps_index, launch_app
+    from jarvis_legacy import _start_apps_index, _start_menu_shortcuts, launch_app, registered_app_paths
 except Exception:
     _start_apps_index = lambda: []
+    _start_menu_shortcuts = registered_app_paths = dict
     launch_app = None
 
 
@@ -219,12 +220,10 @@ class AppControlManager:
         if not self.permissions.has("app_list"):
             return "App discovery permission is disabled. Use 'grant permission read apps' to enable it."
         try:
-            if refresh and hasattr(_start_apps_index, "cache_clear"):
-                _start_apps_index.cache_clear()
-            records = _start_apps_index()
+            names = self.installed_app_names(refresh)
         except Exception as exc:
             return f"Could not query Windows' registered app list: {exc}"
-        names = filter_installed_apps(records, query=query, limit=50)
+        names = filter_installed_apps([(name,) for name in names], query=query, limit=50)
         if not names:
             if platform.system() != "Windows":
                 return "Installed-app discovery currently uses Windows 10/11 Get-StartApps."
@@ -235,9 +234,14 @@ class AppControlManager:
     def installed_app_names(self, refresh=False):
         if not self.permissions.has("app_list"):
             raise PermissionError("App discovery is disabled. Enable Read Apps in JARVIS permissions.")
-        if refresh and hasattr(_start_apps_index, "cache_clear"):
-            _start_apps_index.cache_clear()
-        return filter_installed_apps(_start_apps_index(), query="", limit=10_000)
+        if refresh:
+            for source in (_start_apps_index, _start_menu_shortcuts, registered_app_paths):
+                if hasattr(source, "cache_clear"):
+                    source.cache_clear()
+        records = [*_start_apps_index(),
+                   *((path.stem,) for path in _start_menu_shortcuts().values()),
+                   *((name,) for name in registered_app_paths())]
+        return filter_installed_apps(records, query="", limit=10_000)
 
     def running_apps(self, _refresh=False):
         from core.appidentity import desktop_apps

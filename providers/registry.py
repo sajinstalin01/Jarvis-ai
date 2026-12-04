@@ -22,11 +22,12 @@ _PROVIDERS = {
         _declaration("openai", "llm", "OpenAI", False, Field("model", "OpenAI model")),
         _declaration("groq", "llm", "Groq first, Gemini fallback", False, Field("model", "Groq model")),
         _declaration("gemini", "llm", "Gemini first, Groq fallback", False, Field("model", "Gemini model")),
+        _declaration("ollama", "llm", "Ollama (local chat)", True, Field("model", "Installed model name")),
         _declaration("system-tts", "tts", "System voice (local)", True,
                      Field("voice_name", "Installed voice (name or ID)"),
                      Field("rate", "Words per minute", "172"), Field("volume", "Volume (0–100)", "100")),
         _declaration("elevenlabs-tts", "tts", "ElevenLabs (authorized voice)", False,
-                     Field("voice_id", "Voice ID"), Field("model", "Speech model", "eleven_multilingual_v2")),
+                     Field("voice_id", "Voice ID (optional)"), Field("model", "Speech model", "eleven_flash_v2_5")),
         _declaration("studio-tts", "tts", "Gemini Studio voice", False,
                      Field("voice_id", "Voice", "Orus", "choice", VOICES),
                      Field("model", "Speech model", "gemini-3.8-flash-lite-tts")),
@@ -60,9 +61,26 @@ def missing_fields(provider_id, config):
     key_provider = {"groq": "groq", "gemini": "gemini", "openai": "openai", "studio-tts": "gemini", "elevenlabs-tts": "elevenlabs"}.get(provider_id)
     if key_provider and not (str(config.get("api_key") or "").strip() or get_api_keys(key_provider)):
         return [key_provider.upper() + "_API_KEY"]
-    if provider_id == "elevenlabs-tts" and not str(config.get("voice_id") or "").strip():
-        return ["Voice ID"]
     return []
+
+
+def speech_order(selection=None):
+    """Honor explicit local speech and discover configured cloud fallbacks."""
+    import os
+    from core.api_key_manager import get_api_keys
+    from memory.config_manager import get_provider_config
+
+    provider, config = selection or selected("tts")
+    if provider == "system-tts":
+        return [(provider, config)]
+    cloud = ("elevenlabs-tts", "studio-tts")
+    if not provider and os.getenv("JARVIS_TTS_PROVIDER", "").strip().casefold() == "studio":
+        provider, config = "studio-tts", get_provider_config("studio-tts")
+    choices = [(provider, config)] if provider in cloud else []
+    for candidate, key_name in zip(cloud, ("elevenlabs", "gemini")):
+        if candidate != provider and get_api_keys(key_name):
+            choices.append((candidate, get_provider_config(candidate)))
+    return [*choices, ("system-tts", get_provider_config("system-tts"))]
 
 
 @dataclass(frozen=True)

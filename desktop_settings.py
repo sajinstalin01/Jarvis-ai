@@ -9,7 +9,7 @@ from jarvis_remote import relay_origin
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
 )
 
 
@@ -44,6 +44,15 @@ class DesktopPreferencesDialog(QDialog):
         self._wake.setChecked(bool(settings.get("wake_at_sign_in")))
         form.addRow(self._wake)
         form.addRow(QLabel("Enable Auto-start and download the wake model in Controls first."))
+        self._wake_window = QSpinBox()
+        self._wake_window.setRange(0, 180)
+        self._wake_window.setSuffix(" s")
+        self._wake_window.setSpecialValueText("Single request")
+        try:
+            self._wake_window.setValue(int(settings.get("wake_conversation_seconds", 35)))
+        except (TypeError, ValueError):
+            self._wake_window.setValue(35)
+        form.addRow("Follow-up listening after wake", self._wake_window)
         self._hands_free = QCheckBox("Allow spoken confirmations for hands-free commands")
         self._hands_free.setChecked(bool(settings.get("hands_free")))
         form.addRow(self._hands_free)
@@ -87,6 +96,7 @@ class DesktopPreferencesDialog(QDialog):
         try:
             save_all(instagram_url=link, wake_at_sign_in=self._wake.isChecked(), hands_free=self._hands_free.isChecked(),
                      always_listen=self._always.isChecked(), remote_https_url=relay,
+                     wake_conversation_seconds=self._wake_window.value(),
                      remote_transport=self._transport.currentData())
         except OSError:
             self._error.setText("Could not save desktop preferences.")

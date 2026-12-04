@@ -127,13 +127,14 @@ except (ImportError, OSError) as first_error:
 import ui as _ui_module
 from ui import JarvisUI, apply_realistic_theme, polish_window
 from font_manager import (get_font_settings, install_font_menu, load_custom_fonts)
-from open_command import parse_app_followup, parse_open_payload, safe_website_url
+from open_command import is_web_browser, parse_app_followup, parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
 from core.action_suggestions import SYSTEM_INSTRUCTION, is_suggestion_candidate, parse_suggestion
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
 from core.command_control import control_action, normalize as normalize_command_control
 from core.intent_router import is_compound_app_request, normalize_natural_command, request_body
+from core.task_plan import Result, plan_request, render_plan_report, run_plan
 from startup_greeting import startup_message, startup_selection
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
@@ -189,6 +190,8 @@ class _VoiceCommandRelay(QObject):
     remote_action_requested = pyqtSignal(str)
     workflow_tick_requested = pyqtSignal()
     report_requested = pyqtSignal(object)
+    plan_finished = pyqtSignal(str, str, str, bool, int, str)
+    local_report_finished = pyqtSignal(str, str, str, str, bool, int)
 
 
 class JarvisBridge:
@@ -238,6 +241,8 @@ class JarvisBridge:
             self._run_due_workflows_on_ui, Qt.ConnectionType.QueuedConnection
         )
         self._voice_relay.report_requested.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
+        self._voice_relay.plan_finished.connect(self._finish_plan, Qt.ConnectionType.QueuedConnection)
+        self._voice_relay.local_report_finished.connect(self._finish_local_report, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.confirmation_ready.connect(self._finish_spoken_confirmation, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.remote_action_requested.connect(self._remote_action_on_ui, Qt.ConnectionType.QueuedConnection)
         self._voice = VoiceController(self._voice_transcript, self._voice_status,
@@ -247,6 +252,8 @@ class JarvisBridge:
         self._commands_paused = False
         self._command_generation = 0
         self._request_index = 0
+        self._active_plan = ""
+        self._last_browser = ""
         self._ai_pending = {}
         self._ai_cancel = threading.Event()
         self.ui._win.chat_workspace.attach_store(self.store)
@@ -275,7 +282,7 @@ class JarvisBridge:
         self.ui.wake_get_state = self._wake_state
         self.ui._win.on_mute_changed = self._voice.set_muted
         self.ui._win.on_voice_preview = self._voice.preview
-        self.ui._win.on_weather_broadcast = self._voice.speak
+        self.ui._win.on_weather_broadcast = self._broadcast_weather
         self.ui._win.on_voice_catalog = lambda: self._voice.available_voices
         self.ui._win.on_cancel_listening = self._voice.cancel_capture
         self.ui._win.on_input_test = self._voice.test_microphone
@@ -384,7 +391,9 @@ class JarvisBridge:
                 self._voice.finish_review()
 
     def _apply_desktop_preferences(self):
-        self._voice.set_voice_chat(bool(get_preferences().get("always_listen")))
+        settings = get_preferences()
+        self._voice.set_voice_chat(bool(settings.get("always_listen")))
+        self._voice.set_wake_conversation(settings.get("wake_conversation_seconds", 35))
         self.ui._win._refresh_voice_chat_btn()
         self._refresh_private_vpn()
 
@@ -449,7 +458,12 @@ class JarvisBridge:
         self._apply_command_control("resume" if self._commands_paused else "pause")
 
     def _apply_command_control(self, action):
-        if action == "pause speech":
+        if action == "stop listening":
+            self._voice.stop_listening()
+            self.ui._win._refresh_voice_chat_btn()
+            self.ui._win._refresh_wake_btns()
+            text = "Background listening paused. Use the microphone button or resume wake listening in Controls."
+        elif action == "pause speech":
             self._voice.pause_speech()
             text = "Speech paused. Say or type ‘resume speech’ to continue."
         elif action == "resume speech":
@@ -798,6 +812,19 @@ class JarvisBridge:
         if p == "weather forecast":
             self.ui._win._dashboard._open_forecast()
             return "Opened the weather forecast."
+        if p.startswith("project open "):
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+            project = raw[len("project open "):].strip()
+            projects = self._feature_hub._projects()
+            name = projects.get("active") if project.casefold() == "active" else next(
+                (name for name in projects["projects"] if name.casefold() == project.casefold()), "")
+            directory = projects["projects"].get(name)
+            if not directory or not Path(directory).is_dir():
+                return "Project folder unavailable. Register it under Projects first."
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(directory)):
+                return f"Handed off the {name} project folder to File Explorer."
+            return "Windows could not open the project folder."
         if p in {"undo","undo last","undo last action"}:
             from core.undo import undo_last
             return undo_last()
@@ -956,7 +983,106 @@ class JarvisBridge:
             return "App-launch permission is disabled. Enable Launch installed apps in JARVIS permissions."
         if target.casefold() in {"system settings", "windows settings"}:
             target = "settings"
-        return self.app_control.open_known_app(target, search_query=query)[1]
+        worked, detail = self.app_control.open_known_app(target, search_query=query)
+        if worked and is_web_browser(target):
+            self._last_browser = target
+        return detail
+
+    def _next_task(self):
+        self._request_index += 1
+        return f"request-{self._request_index}"
+
+    def _report_started(self, title, detail):
+        key = self._next_task()
+        self.ui.task_event(key, title, "running", detail)
+        return key
+
+    def _broadcast_weather(self, text):
+        key = self._report_started("Weather broadcast", "Preparing the forecast for playback.")
+        if not self.ui.muted:
+            self._voice.speak(text)
+        note = "Microphone and speech are muted." if self.ui.muted else "Forecast queued for speech."
+        self.ui.task_event(key, "Weather broadcast", "complete", f"{text}\n\n{note}")
+
+    def _dispatch_plan_step(self, step, weather):
+        if step.kind in {"app", "search"}:
+            query = step.extra if step.kind == "search" else None
+            url = safe_website_url(step.value, query)
+            if url:
+                return (Result("requested", "The browser accepted the address.") if webbrowser.open(url)
+                        else Result("failed", "The browser could not open the address."))
+            worked, detail = self.app_control.open_known_app(step.value, search_query=query)
+            return Result("requested" if worked else "failed", detail)
+        if step.kind == "volume":
+            from actions.computer_settings import volume_get, volume_set
+            if not self.app_control.permissions.has("system_settings"):
+                return Result("failed", "Enable System Settings permission to adjust volume.")
+            volume_set(int(step.value))
+            actual = volume_get()
+            return Result("verified" if abs(actual - int(step.value)) <= 1 else "failed",
+                          f"Windows reports {actual}% speaker volume.")
+        if step.kind == "system":
+            return Result("reported", "\n".join(f"{key.replace('_', ' ').title()}: {value}" for key, value in system_metrics().items()))
+        return (Result("reported", weather) if weather else
+                Result("failed", "Weather data is unavailable. Check the Weather panel for setup or connection details."))
+
+    def _run_plan(self, steps, request, voice_turn, generation, cancel, weather):
+        def ready():
+            while self._commands_paused and not cancel.is_set():
+                cancel.wait(.1)
+            return not cancel.is_set()
+
+        state, results = run_plan(steps, lambda step: self._dispatch_plan_step(step, weather), cancel.is_set, ready,
+                                  lambda n, total: self.ui.task_event(request, "Desktop task", "running", f"Step {n} of {total}"))
+        result_browser = next((step.value for step, result in reversed(results)
+                               if step.kind in {"app", "search"} and is_web_browser(step.value)
+                               and result.status == "requested"), "")
+        self._voice_relay.plan_finished.emit(request, state, render_plan_report(state, results, len(steps)),
+                                             voice_turn, generation, result_browser)
+
+    def _finish_plan(self, request, state, report, voice_turn, generation, browser):
+        if request != self._active_plan:
+            return
+        self._active_plan = ""
+        self.ui.task_event(request, "Desktop task", state, report)
+        if generation != self._command_generation:
+            return
+        if browser:
+            self._last_browser = browser
+        chat = self.ui._win.chat_workspace
+        conversation = self._plan_conversation
+        self._remember_history("JARVIS", report, conversation)
+        chat.refresh_sessions()
+        chat.reload()
+        self.ui.write_log(report.splitlines()[0])
+        if not self._commands_paused and not self.ui.muted:
+            summary = [report.splitlines()[0]]
+            summary.extend(line.lstrip("• ").replace(" · ", ", ") + "." for line in report.splitlines() if line.startswith("• "))
+            self._voice.speak(" ".join(summary))
+        self.ui.set_state("THINKING" if self._ai_pending else "LISTENING")
+        if voice_turn:
+            self._voice.finish_review()
+
+    def _screen_read_worker(self, key, voice_turn, generation, cancel):
+        try:
+            ok, report = self._feature_hub.read_current_screen()
+        except Exception as error:
+            ok, report = False, f"The OCR runtime could not read the screen ({type(error).__name__})."
+        if cancel.is_set():
+            ok, report = False, "Screen reading cancelled."
+        self._voice_relay.local_report_finished.emit(key, "Screen reading", "complete" if ok else "failed", report,
+                                                     voice_turn, generation)
+
+    def _finish_local_report(self, key, title, state, report, voice_turn, generation):
+        current = generation == self._command_generation
+        self.ui.task_event(key, title, state if current else "cancelled", report if current else "Task cancelled.")
+        if current:
+            self.ui.show_content(title, report)
+            if voice_turn:
+                if state == "complete":
+                    self._voice.speak(report[:1800])
+                self._voice.finish_review()
+            self.ui.set_state("LISTENING")
 
     def handle_command(self, text, *, voice_turn=False):
         """Route local actions on the Qt thread; keep network AI calls off it."""
@@ -974,34 +1100,56 @@ class JarvisBridge:
             return False
         generation = self._command_generation
         command = (routed or body).casefold().rstrip("?.!").strip()
+        if command in {"read my screen", "read the screen", "read what is on my screen", "read this error message",
+                       "read what's on my screen", "vision read screen"}:
+            key = self._report_started("Screen reading", "Reading visible text locally.")
+            self.ui.set_state("EXECUTING")
+            threading.Thread(target=self._screen_read_worker, args=(key, voice_turn, generation, self._ai_cancel),
+                             daemon=True, name="JarvisScreenReading").start()
+            return True
+        if command in {"broadcast weather", "broadcast the weather", "read the weather"}:
+            report = self.ui._win._dashboard.weather_snapshot()
+            if not report:
+                self.ui._win._dashboard._open_forecast()
+                key = self._next_task()
+                self.ui.task_event(key, "Weather broadcast", "failed", "No observations are available. Check Weather settings.")
+            else:
+                self._broadcast_weather(f"Weather for {report['city']}. {report['temperature']:.0f} degrees Celsius. {report['condition']}.")
+            return False
         if command in API_STATUS_COMMANDS:
             if not self._api_check_lock.acquire(blocking=False):
                 self.ui.write_log("SYS: API key health check is already running.")
                 return False
             self.ui.set_state("THINKING")
-            threading.Thread(target=self._api_report, args=(voice_turn, generation), daemon=True,
+            key = self._report_started("API key health", "Testing the configured provider keys.")
+            threading.Thread(target=self._api_report, args=(voice_turn, generation, key), daemon=True,
                              name="JarvisApiCheck").start()
             return True
         if command in CALENDAR_COMMANDS:
             day = dt.date.today() + dt.timedelta(days=command.endswith("tomorrow"))
             self.ui.set_state("THINKING")
+            key = self._report_started("Daily briefing" if CALENDAR_COMMANDS[command] else "Calendar", "Reading local calendar data.")
             threading.Thread(target=self._calendar_report,
-                             args=(day, CALENDAR_COMMANDS[command], voice_turn, generation), daemon=True,
+                             args=(day, CALENDAR_COMMANDS[command], voice_turn, generation, key), daemon=True,
                              name="JarvisCalendarReport").start()
             return True
         if command.startswith("workflow studio run "):
             self.ui.set_state("EXECUTING")
             name = (routed or body)[len("workflow studio run "):].strip()
+            key = self._report_started(f"Workflow · {name}", "Running the saved workflow.")
             threading.Thread(target=self._run_manual_workflow,
-                             args=(name, voice_turn, generation, self._ai_cancel), daemon=True,
+                             args=(name, voice_turn, generation, self._ai_cancel, key), daemon=True,
                              name="JarvisWorkflow").start()
             return True
         if command in {"remote devices", "paired devices"}:
+            key = self._report_started("Remote devices", "Reading paired browsers.")
             devices = self.remote.devices()
             overview = f"{sum(device['online'] for device in devices)} online · {len(devices)} paired"
             rows = [f"{device['label']} · {device['platform']} · {device['address']}"
                     for device in devices]
-            self.ui.show_content("Remote devices", "\n".join([overview, *rows]))
+            report = "\n".join([overview, *rows])
+            self.ui.show_content("Remote devices", report)
+            self.ui.task_event(key, "Remote devices", "complete", report)
             return False
         chat = self.ui._win.chat_workspace
         conversation = chat.current
@@ -1015,10 +1163,41 @@ class JarvisBridge:
             self.ui.write_log(f"MEMORY: automatic learning skipped ({type(memory_error).__name__}).")
         self.ui.set_state("EXECUTING")
         async_started = False
+        request = self._next_task()
+        task_state = "complete"
         try:
+            try:
+                steps = plan_request(body, browser=self._last_browser)
+            except ValueError as error:
+                steps = ()
+                local = str(error)
+                task_state = "failed"
+            else:
+                local = None
+            if steps:
+                if self._active_plan:
+                    local = "A desktop task is already in progress. Use Stop to cancel it."
+                    task_state = "failed"
+                else:
+                    self._active_plan = request
+                    self._plan_conversation = conversation
+                    report = self.ui._win._dashboard.weather_snapshot()
+                    weather = (f"{report['city']} · {report['temperature']:.0f} °C · {report['condition']}"
+                               if report else "")
+                    self.ui.task_event(request, "Desktop task", "running", "Preparing the requested steps.")
+                    threading.Thread(target=self._run_plan, args=(steps, request, voice_turn, generation,
+                                                                 self._ai_cancel, weather), daemon=True,
+                                     name="JarvisDesktopTask").start()
+                    async_started = True
+                    return True
             # Local PC actions may show dialogs or create Qt widgets, so run them
             # on the GUI thread. Provider/network calls are dispatched separately.
-            local = self._local_command(routed or body or prompt, interpret=False)
+            if local is None:
+                self.ui.task_event(request, "Request", "running", "Checking supported desktop actions.")
+                if self._last_browser and routed and routed.startswith("search ") and re.match(r"(?:search for|look up)\b", body, re.I):
+                    local = self._open_target(self._last_browser, routed[7:])
+                else:
+                    local = self._local_command(routed or body or prompt, interpret=False)
             if local is not None:
                 try:
                     activity=(routed or prompt).strip().casefold()
@@ -1029,13 +1208,12 @@ class JarvisBridge:
                         self.store.record_action(category,outcome)
                 except Exception:
                     pass
+                self.ui.task_event(request, "Request", task_state, str(local))
                 self._remember_history("JARVIS", local, conversation)
                 chat.refresh_sessions()
                 chat.reload()
                 self._log_answer(local)
                 return
-            self._request_index += 1
-            request = f"ai-{self._request_index}"
             self._ai_pending[request] = conversation
             self.ui.set_state("THINKING")
             self.ui.task_event(request, "AI request", "running", "Use Stop to cancel the response.")
@@ -1050,6 +1228,7 @@ class JarvisBridge:
             ).start()
             async_started = True
         except Exception as exc:
+            self.ui.task_event(request, "Request", "failed", f"Request could not finish ({type(exc).__name__}).")
             self.ui.write_log("ERR: " + str(exc))
         finally:
             if not async_started:
@@ -1064,7 +1243,8 @@ class JarvisBridge:
             model = settings.get("model") or None
             models = {"primary": primary, "groq_model": model if primary == "groq" else None,
                       "gemini_model": model if primary == "gemini" else None,
-                      "openai_model": model if primary == "openai" else None}
+                      "openai_model": model if primary == "openai" else None,
+                      "ollama_model": model if primary == "ollama" else None}
             if suggest_action and not cancel.is_set():
                 deadline = time.monotonic() + 7
                 try:
@@ -1098,14 +1278,17 @@ class JarvisBridge:
                     f"{type(exc).__name__}: {exc}", voice_turn, generation, request,
                 )
 
-    def _run_manual_workflow(self, name, voice_turn, generation, cancel):
+    def _run_manual_workflow(self, name, voice_turn, generation, cancel, task_id=""):
+        state = "complete"
         try:
             report = self._feature_hub.workflow_run(name, cancelled=cancel.is_set)
         except Exception as exc:
             report = f"Workflow could not finish ({type(exc).__name__})."
-        if not cancel.is_set() and not self._reminder_stop.is_set():
+            state = "failed"
+        if not self._reminder_stop.is_set():
             self._voice_relay.report_requested.emit(
-                DesktopReport(f"Workflow · {name}", report, voice_turn, generation=generation)
+                DesktopReport(f"Workflow · {name}", report, voice_turn, generation=generation, task_id=task_id,
+                              state="cancelled" if cancel.is_set() else state)
             )
 
     def _ai_delta_on_ui(self, request, conversation, generation, text, reset):
@@ -1145,7 +1328,7 @@ class JarvisBridge:
             self._remember_history("JARVIS", answer, conversation)
             if request:
                 self._ai_pending.pop(request, None)
-                self.ui.task_event(request, "AI request", "complete", provider)
+                self.ui.task_event(request, "AI request", "complete", str(answer))
             self.ui._win.chat_workspace.finished(request)
             self._log_answer(str(answer), str(provider or ""))
             self.ui.set_state("THINKING" if self._ai_pending else "LISTENING")
@@ -1169,9 +1352,14 @@ class JarvisBridge:
                 self._voice.finish_review()
 
     def _show_report(self, report: DesktopReport):
+        if report.task_id and report.generation is not None and report.generation != self._command_generation:
+            self.ui.task_event(report.task_id, report.title, "cancelled", "Task cancelled.")
+            return
         if not report.scheduled and self._ignore_or_defer(report.generation, self._show_report, (report,)):
             return
         try:
+            if report.task_id or report.scheduled:
+                self.ui.task_event(report.task_id or self._next_task(), report.title, report.state, report.text)
             self.ui.show_content(report.title, report.text)
             if report.scheduled and self.tray:
                 self.tray.notify_briefing()
@@ -1183,27 +1371,33 @@ class JarvisBridge:
             if report.voice_turn:
                 self._voice.finish_review()
 
-    def _api_report(self, voice_turn, generation):
+    def _api_report(self, voice_turn, generation, task_id=""):
+        state = "complete"
         try:
             text = format_api_status(check_all_api_keys())
         except Exception:
             text = "API key health check could not finish. Check the local API configuration and retry."
+            state = "failed"
         finally:
             self._api_check_lock.release()
         if not self._reminder_stop.is_set():
-            self._voice_relay.report_requested.emit(DesktopReport("API key health", text, voice_turn, generation=generation))
+            self._voice_relay.report_requested.emit(DesktopReport("API key health", text, voice_turn, generation=generation,
+                                                                 task_id=task_id, state=state))
 
-    def _calendar_report(self, day, include_tasks, voice_turn, generation):
+    def _calendar_report(self, day, include_tasks, voice_turn, generation, task_id=""):
         settings = get_preferences()
         title = "Daily briefing" if include_tasks else "Calendar"
+        state = "complete"
         try:
             tasks = self._feature_hub.briefing_tasks(day) if include_tasks else None
             text = render_report(day, calendar_files(settings), tasks)
         except Exception:
             text = "Could not prepare the agenda. Check your calendar files and local settings."
+            state = "failed"
         if not self._reminder_stop.is_set():
             self._voice_relay.report_requested.emit(DesktopReport(
                 title, text, voice_turn, speak=include_tasks and bool(settings.get("briefing_speak")), generation=generation,
+                task_id=task_id, state=state,
             ))
 
     def _briefing_tick(self):

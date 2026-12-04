@@ -75,4 +75,6 @@ def startup_selection(settings):
         config = get_provider_config("studio-tts")
         voice = config.get("voice_id") or get_state().get("voice")
         return "studio-tts", {**config, "voice_id": voice, "speech_style": settings.style}
+    if settings.startup_engine != "system" and get_api_keys("elevenlabs"):
+        return "elevenlabs-tts", get_provider_config("elevenlabs-tts")
     return "system-tts", get_provider_config("system-tts")

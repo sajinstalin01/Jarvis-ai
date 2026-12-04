@@ -10,13 +10,14 @@ import os
 import queue
 import re
 import threading
+import time
 from typing import Callable
 
 from core.audio_devices import WAKE_CHIME, measure_input, open_input, pcm_level, play_wave
 from core.studio_speech import render_studio
 from core.elevenlabs_speech import render_elevenlabs
 from hud_audio import analyze_pcm
-from memory.config_manager import get_input_device, get_output_device, get_provider_config, get_state
+from memory.config_manager import get_input_device, get_output_device, get_state
 from providers.registry import selected as selected_provider
 
 try:
@@ -141,6 +142,8 @@ class VoiceController:
         self._cancel_capture = threading.Event()
         self._wake_enabled = False
         self._wake_paused = False
+        self._wake_seconds = 0
+        self._wake_until = 0.0
         self._voice_chat = False
         self._muted = False
         self._speaking = False
@@ -183,6 +186,7 @@ class VoiceController:
             if enabled:
                 self._start_microphone_worker()
             else:
+                self._wake_until = 0
                 self._cancel_wake_command()
             self._state.notify_all()
 
@@ -191,6 +195,7 @@ class VoiceController:
             if self._wake_enabled:
                 self._wake_paused = not self._wake_paused
                 if self._wake_paused:
+                    self._wake_until = 0
                     self._cancel_wake_command()
                 self._state.notify_all()
 
@@ -215,6 +220,25 @@ class VoiceController:
     def voice_chat_enabled(self) -> bool:
         with self._state:
             return self._voice_chat
+
+    def set_wake_conversation(self, seconds):
+        try:
+            seconds = max(0, min(180, int(seconds)))
+        except (TypeError, ValueError):
+            seconds = 35
+        with self._state:
+            self._wake_seconds = seconds
+            self._wake_until = 0
+            self._state.notify_all()
+
+    def stop_listening(self):
+        with self._state:
+            self._wake_until = 0
+            self._voice_chat = False
+            self._wake_paused = True
+            self._pending_command = None
+            self._cancel_capture.set()
+            self._state.notify_all()
 
     def remote_status(self):
         with self._state:
@@ -319,11 +343,13 @@ class VoiceController:
         while True:
             with self._state:
                 self._state.wait_for(lambda: self._closed.is_set() or (
-                    self._can_listen() and (self._pending_command is not None or self._voice_chat or self._can_wake())
+                    self._can_listen() and (self._pending_command is not None or self._voice_chat
+                                             or self._wake_until > time.monotonic() or self._can_wake())
                 ))
                 if self._closed.is_set():
                     return
-                command = self._pending_command or ("chat" if self._voice_chat else None)
+                followup = self._wake_until > time.monotonic()
+                command = self._pending_command or ("chat" if self._voice_chat else "followup" if followup else None)
                 self._pending_command = None
                 self._capturing_command = command
                 self._cancel_capture.clear()
@@ -433,7 +459,9 @@ class VoiceController:
                         self._status("Hey Jarvis detected. Say your command now.")
                     elif mode == "confirmation":
                         self._status("Say ‘confirm command’ or ‘cancel command’.")
-                    audio = recognizer.listen(source, timeout=20 if mode == "chat" else 8, phrase_time_limit=15)
+                    timeout = (20 if mode == "chat" else max(.25, self._wake_until - time.monotonic())
+                               if mode == "followup" else 8)
+                    audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=15)
                     if mode in {"manual", "chat"}:
                         self._calibration = (revision, recognizer.energy_threshold)
                 finally:
@@ -475,6 +503,8 @@ class VoiceController:
                         if self.on_confirmation:
                             self.on_confirmation(text.strip())
                         return
+                    if mode in {"wake", "followup"} and self._wake_seconds:
+                        self._wake_until = time.monotonic() + self._wake_seconds
                     self._review_pending = self._review_required
                     self.on_result(text.strip())
                     self._status("Voice command recognized.")
@@ -483,6 +513,9 @@ class VoiceController:
         except _CaptureCancelled:
             return
         except Exception as exc:
+            if mode == "followup":
+                with self._state:
+                    self._wake_until = 0
             self.finish_review()
             if not self._cancel_capture.is_set():
                 if isinstance(exc, getattr(sr, "WaitTimeoutError", ())):
@@ -564,7 +597,7 @@ class VoiceController:
         self._activity("output", "PROCESSING")
         try:
             try:
-                audio = (renderer or render_studio)(text, config)
+                audio = (renderer or render_studio)(text, config, cancelled=lambda: self._speech_cancelled(generation))
             finally:
                 with self._state:
                     self._studio_fetching = False
@@ -576,8 +609,9 @@ class VoiceController:
         except Exception as exc:
             if self._speech_cancelled(generation):
                 return True
-            detail = str(exc)[:190] if renderer is None and type(exc) in (RuntimeError, ValueError) else type(exc).__name__
-            self._status(f"Studio voice unavailable ({detail}). Using the system voice.")
+            detail = str(exc)[:190] if type(exc) in (RuntimeError, ValueError) else type(exc).__name__
+            name = "ElevenLabs" if renderer else "Gemini Studio"
+            self._status(f"{name} unavailable ({detail}). Trying the next configured voice.")
             return False
         finally:
             if self._on_frame:
@@ -682,19 +716,21 @@ class VoiceController:
                     if item is not None:
                         message, generation, selection = item
                         if not self._speech_cancelled(generation):
-                            provider, config = selection or selected_provider("tts")
-                            use_studio = provider in {"studio-tts", "elevenlabs-tts"}
-                            if not provider:
-                                use_studio = os.getenv("JARVIS_TTS_PROVIDER", "").strip().casefold() == "studio"
-                            if use_studio:
-                                self._status("Preparing Studio voice…")
-                            renderer = render_elevenlabs if provider == 'elevenlabs-tts' else None
-                            played = use_studio and self._play_studio(message, config, generation, renderer)
-                            if not played and engine is not None and not self._speech_cancelled(generation):
-                                selected_voice = config if provider == "system-tts" else get_provider_config("system-tts")
-                                self._apply_system_voice(engine, selected_voice)
-                                engine.say(message)
-                                local_item = (message, generation, ("system-tts", {}))
+                            from providers.registry import speech_order
+                            for provider, config in speech_order(selection):
+                                if self._speech_cancelled(generation):
+                                    break
+                                if provider == "system-tts":
+                                    if engine is not None:
+                                        self._apply_system_voice(engine, config)
+                                        engine.say(message)
+                                        local_item = (message, generation, ("system-tts", config))
+                                    else:
+                                        self._status("System speech is unavailable on this device.")
+                                    break
+                                renderer = render_elevenlabs if provider == "elevenlabs-tts" else None
+                                if self._play_studio(message, config, generation, renderer):
+                                    break
                 if engine is not None and loop_started:
                     engine.iterate()
                     busy = engine.isBusy()

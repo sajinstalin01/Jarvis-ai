@@ -4400,7 +4400,8 @@ class MainWindow(QMainWindow):
         self._state_sig.connect(self._apply_state, Qt.ConnectionType.QueuedConnection)
         self._audio_level_sig.connect(self.hud.set_audio_level, Qt.ConnectionType.QueuedConnection)
         self._audio_frame_sig.connect(self._apply_audio_frame, Qt.ConnectionType.QueuedConnection)
-        self._task_event_sig.connect(self._dashboard.task_event, Qt.ConnectionType.QueuedConnection)
+        self._task_console = None
+        self._task_event_sig.connect(self._display_task_event, Qt.ConnectionType.QueuedConnection)
         self._voice_activity_sig.connect(self._apply_voice_activity, Qt.ConnectionType.QueuedConnection)
         self._work_paused_sig.connect(self._apply_work_paused, Qt.ConnectionType.QueuedConnection)
         self._glance_sig.connect(self.hud.glance, Qt.ConnectionType.QueuedConnection)
@@ -6521,6 +6522,23 @@ class MainWindow(QMainWindow):
     def _on_providers_applied(self):
         self._dashboard.refresh_voice()
         self._log.append_log("SYS: Engine and voice settings saved.")
+
+    def _get_task_console(self):
+        if self._task_console is None:
+            from task_console import TaskConsole
+            self._task_console = TaskConsole(self)
+        return self._task_console
+
+    def _display_task_event(self, key, name, state, detail):
+        self._dashboard.task_event(key, name, state, detail)
+        preferences = self._dashboard.preferences
+        self._get_task_console().record(key, name, state, detail, show=preferences.task_console and self.isVisible(),
+                                       external=preferences.task_console_external)
+
+    def _open_task_console(self):
+        console = self._get_task_console()
+        console.show()
+        console.raise_()
 
     def _open_memory_panel(self):
         if self.memory_store is not None:

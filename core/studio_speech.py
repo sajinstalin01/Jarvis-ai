@@ -4,6 +4,7 @@ import binascii
 import io
 import json
 import re
+import time
 import wave
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -18,14 +19,16 @@ _MAX_RESPONSE = 12 * 1024 * 1024
 
 
 def _audio_parts(result):
+    if not isinstance(result, dict):
+        return
     output = result.get("output_audio") or result.get("outputAudio")
     if isinstance(output, dict):
         yield output
-    for item in reversed(result.get("outputs", [])):
+    for item in reversed(result.get("outputs") or []):
         if isinstance(item, dict) and item.get("type") == "audio":
             yield item
-    for step in reversed(result.get("steps", [])):
-        if step.get("type") == "model_output":
+    for step in reversed(result.get("steps") or []):
+        if isinstance(step, dict) and step.get("type") == "model_output":
             yield from (part for part in reversed(step.get("content", [])) if part.get("type") == "audio")
     for candidate in result.get("candidates", []):
         for part in candidate.get("content", {}).get("parts", []):
@@ -63,7 +66,7 @@ def _decode_wav(part):
     return stream.getvalue()
 
 
-def _request(model, voice, text, style, key):
+def _request(model, voice, text, style, key, timeout=8):
     if model.startswith(("gemini-2.5-", "gemini-3.1-")):
         route = "models/" + model + ":generateContent"
         body = {
@@ -86,17 +89,17 @@ def _request(model, voice, text, style, key):
         }
     request = Request(_API + route, data=json.dumps(body).encode(),
                       headers={"Content-Type": "application/json", "x-goog-api-key": key})
-    with urlopen(request, timeout=15) as response:
+    with urlopen(request, timeout=timeout) as response:
         payload = response.read(_MAX_RESPONSE + 1)
         if len(payload) > _MAX_RESPONSE:
             raise ValueError("Gemini returned an oversized audio response.")
         return json.loads(payload)
 
 
-def render_studio(text, config):
+def render_studio(text, config, cancelled=lambda: False):
     from core.api_key_manager import classify_api_error, get_api_keys
 
-    keys = get_api_keys("gemini")
+    keys = get_api_keys("gemini")[:3]
     if not keys:
         raise RuntimeError("Add a Gemini key in API Management to play Studio voice.")
     selected = str(config.get("model") or DEFAULT_MODEL).strip().removeprefix("models/")
@@ -107,13 +110,16 @@ def render_studio(text, config):
     style = str(config.get("speech_style") or _STYLE)
     detail = "Gemini did not return speech."
     exhausted = set()
+    deadline = time.monotonic() + 17
     for model in models:
-        model_unavailable = False
         for key in keys:
             if key in exhausted:
                 continue
+            remaining = deadline - time.monotonic()
+            if cancelled() or remaining <= 0:
+                raise RuntimeError(detail)
             try:
-                result = _request(model, voice, text, style, key)
+                result = _request(model, voice, text, style, key, timeout=min(7, remaining))
             except HTTPError as exc:
                 raw = exc.read(16384).decode("utf-8", "replace") if exc.fp else ""
                 status, detail = classify_api_error(exc, raw)
@@ -122,23 +128,29 @@ def render_studio(text, config):
                 if exc.code == 404 or ("model" in description and
                         any(term in description for term in ("not supported", "does not support", "unsupported",
                                                               "not found", "not available", "does not exist"))):
-                    model_unavailable = True
                     detail = "The selected Gemini speech model is unavailable."
                     break
                 if status == "INVALID":
                     exhausted.add(key)
-                if status in {"INVALID", "RATE LIMITED"} or exc.code in {403, 503}:
+                if status in {"INVALID", "RATE LIMITED"} or exc.code in {403, 408, 500, 502, 503, 504}:
                     continue
-                raise RuntimeError(detail) from None
-            except (TimeoutError, URLError):
+                break
+            except (OSError, URLError):
                 detail = "Gemini speech could not connect. Check your internet connection."
                 continue
-            except ValueError as exc:
-                raise RuntimeError("Gemini returned an invalid speech response.") from exc
-            audio = next(_audio_parts(result), None)
-            if audio is None:
-                raise RuntimeError("Gemini returned no playable speech for this request.")
-            return _decode_wav(audio)
-        if not model_unavailable:
+            except ValueError:
+                detail = "Gemini returned an invalid speech response."
+                break
+            try:
+                for audio in _audio_parts(result):
+                    try:
+                        return _decode_wav(audio)
+                    except ValueError:
+                        continue
+            except (AttributeError, TypeError):
+                pass
+            detail = "Gemini returned no playable speech. Trying another speech model."
+            break
+        if len(exhausted) == len(keys):
             break
     raise RuntimeError(detail)

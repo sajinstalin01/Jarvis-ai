@@ -7,6 +7,7 @@ from time import monotonic
 from pathlib import Path
 import os
 import platform
+import re
 
 from PyQt6.QtCore import QEvent, QEasingCurve, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
@@ -724,6 +725,7 @@ class CommandDashboard(QWidget):
                 ("Load a file in chat", "chat", lambda: self.go("chat")),
             ),
             "automation": (
+                ("Task Console", "pc", win._open_task_console),
                 ("Workflows", "flow", lambda: self.command("workflows")),
                 ("Workflow schedules", "flow", lambda: self.command("workflow studio schedules")),
                 ("Create workflow", "flow", lambda: self._ask("Create workflow", "Name: step one; step two", "workflow studio add ")),
@@ -838,10 +840,8 @@ class CommandDashboard(QWidget):
             self._style_microphone()
 
     def refresh_voice(self):
-        from providers.registry import selected
-        provider, settings = selected("tts")
-        if not provider and os.getenv("JARVIS_TTS_PROVIDER", "").casefold() == "studio":
-            provider = "studio-tts"
+        from providers.registry import speech_order
+        provider, settings = speech_order()[0]
         names = {"studio-tts": "Studio voice", "elevenlabs-tts": "ElevenLabs", "system-tts": "System voice"}
         voice = settings.get("voice_id") or settings.get("voice_name") or ""
         name = names.get(provider, "System voice") + (f" · {voice}" if voice else "")
@@ -1338,10 +1338,10 @@ class CommandDashboard(QWidget):
         self._active_task.show()
         self._task_progress.setVisible(status == "running")
         if status == "running":
-            if note.startswith("Step ") and " of " in note:
-                _, step, _, steps = note.split()
-                self._task_progress.setRange(0, int(steps))
-                self._task_progress.setValue(int(step) - 1)
+            progress = re.fullmatch(r"Step (\d+) of (\d+)", note)
+            if progress:
+                self._task_progress.setRange(0, int(progress[2]))
+                self._task_progress.setValue(int(progress[1]) - 1)
             else:
                 self._task_progress.setRange(0, 0)
         self._update_task_history()
