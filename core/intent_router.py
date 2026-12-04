@@ -5,6 +5,7 @@ text or grants new operating-system permissions.
 """
 import re
 from open_command import has_app_followup, parse_app_followup, unquoted
+from whatsapp_control import parse_whatsapp_command
 
 _POLITE_START = re.compile(
     r"^(?:please|could you|can you|would you mind|would you|will you|do me a favor and|kindly|"
@@ -51,7 +52,9 @@ def request_body(text, assistant="JARVIS"):
                 cleaned = f"{gerunds[word.casefold()]} {rest}"
         raw = cleaned
     followup = parse_app_followup(raw)
-    if not (_LITERAL_PAYLOAD.match(raw) or (followup and followup.message)):
+    whatsapp = parse_whatsapp_command(raw, active=True)
+    if not (_LITERAL_PAYLOAD.match(raw) or (followup and followup.message)
+            or (whatsapp and (whatsapp.message or whatsapp.action == "draft"))):
         while (cleaned := _POLITE_END.sub("", raw, count=1)) != raw:
             raw = cleaned
     return raw.strip()

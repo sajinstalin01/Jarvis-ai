@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
@@ -14,9 +15,60 @@ SYSTEM_PROMPT = (
     "Remain in character without claiming to be a real person or a fictional character. "
     "Understand follow-ups using recent conversation and saved memories. For multi-step requests, state the plan briefly, do supported steps methodically, and report actual results. "
     "Never claim an action ran unless the connected application returned a result. Do not imply unrestricted computer access: use only integrated, permission-checked tools and clearly say when a capability is unavailable. "
-    "Ask for clarification when the target is ambiguous. Require explicit confirmation before irreversible actions, deletion, shutdown/restart, installing or uninstalling software, sending messages/emails, or changing critical settings. "
+    "Act on clear requests through available integrations. If a detail is missing, ask a short, direct question naming that detail. Avoid stock clarification phrases. "
+    "Require explicit confirmation before irreversible actions, deletion, shutdown/restart, installing or uninstalling software, sending messages/emails, or changing critical settings. "
     "Protect private data, never reveal API keys or secrets, and do not assist illegal activity, harm, or security breaches. Prefer reversible actions and explain safer alternatives when relevant."
 )
+
+_CLARIFICATION = "i am afraid i shall need a touch more specificity"
+_CLARIFICATION_PREFIXES = (_CLARIFICATION, "alert " + _CLARIFICATION)
+_INITIAL_ALERT = re.compile(r"^\s*(?:alert[:\s]+)?", re.I)
+_CLARIFICATION_PATTERN = re.compile(r"i\s+am\s+afraid\s+i\s+shall\s+need\s+a\s+touch\s+more\s+specificity\b", re.I)
+_CLARIFICATION_END = re.compile(r"^[\s,]*(?:sir\b)?[\s.,!?…:–—-]*", re.I)
+
+
+def _clarification_match(text):
+    return _CLARIFICATION_PATTERN.match(text, _INITIAL_ALERT.match(text).end())
+
+
+def clean_assistant_reply(text):
+    match = _clarification_match(text)
+    if match:
+        return _CLARIFICATION_END.sub("", text[match.end():], count=1) or "What would you like me to open or do?"
+    return text
+
+
+class ReplyPrefixFilter:
+    """Hold only a possible stock clarification before forwarding stream chunks."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.prefix = ""
+        self.forward = False
+
+    def feed(self, text, reset=False):
+        if reset:
+            self.prefix, self.forward = "", False
+            self.emit("", True)
+        if self.forward:
+            if text:
+                self.emit(text, False)
+            return
+        self.prefix += text
+        normalized = " ".join(self.prefix.casefold().replace("alert:", "alert ").split())
+        if any(candidate.startswith(normalized) for candidate in _CLARIFICATION_PREFIXES):
+            return
+        match = _clarification_match(self.prefix)
+        if match:
+            tail = self.prefix[match.end():]
+            if not tail.strip(" ,.!?…\n\t") or tail.strip(" ,\n\t").casefold() in {"s", "si", "sir"}:
+                return
+            self.prefix = _CLARIFICATION_END.sub("", tail, count=1)
+            if not self.prefix:
+                return
+        self.forward = True
+        self.emit(self.prefix, False)
+        self.prefix = ""
 
 
 class ResponseCancelled(Exception):

@@ -466,7 +466,7 @@ _DESKTOP_NAMES = {
     "code": "Visual Studio Code", "explorer": "File Explorer", "notepad": "Notepad",
     "windowsterminal": "Windows Terminal", "taskmgr": "Task Manager", "winword": "Microsoft Word",
     "excel": "Microsoft Excel", "powerpnt": "Microsoft PowerPoint",
-    "systemsettings": "Windows Settings",
+    "systemsettings": "Windows Settings", "whatsapp.root": "WhatsApp", "whatsappdesktop": "WhatsApp",
 }
 
 

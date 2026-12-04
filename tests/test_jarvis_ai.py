@@ -3,10 +3,22 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-from jarvis_ai import DEFAULT_GROQ_MODEL, generate_response, _gemini_contents
+from jarvis_ai import DEFAULT_GROQ_MODEL, ReplyPrefixFilter, clean_assistant_reply, generate_response, _gemini_contents
 
 
 class JarvisAITests(unittest.TestCase):
+    def test_stock_clarification_is_hidden_in_stream_and_final_answer(self):
+        events = []
+        filtered = ReplyPrefixFilter(lambda text, reset: events.append((text, reset)))
+        parts = ("Alert: I am ", "afraid I shall need a touch ", "more specificity, S", "ir. ", "Which chat?")
+        for part in parts:
+            filtered.feed(part)
+        self.assertEqual(events, [("Which chat?", False)])
+        self.assertEqual(clean_assistant_reply("".join(parts)), "Which chat?")
+        self.assertEqual(clean_assistant_reply("".join(parts[:-1])), "What would you like me to open or do?")
+        filtered.feed("Opened Chrome.", True)
+        self.assertEqual(events[-2:], [("", True), ("Opened Chrome.", False)])
+
     def test_explicit_ollama_selection_uses_only_local_provider(self):
         from unittest.mock import patch
         import jarvis_ai

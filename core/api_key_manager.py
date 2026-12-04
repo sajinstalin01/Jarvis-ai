@@ -302,10 +302,13 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
             with urlopen(request, timeout=timeout) as response:
                 response.read(1024)
         elif name == "elevenlabs":
-            from urllib.request import Request, urlopen
-            request = Request("https://api.elevenlabs.io/v2/voices?page_size=1", headers={"xi-api-key": key})
-            with urlopen(request, timeout=timeout) as response:
-                response.read(1024)
+            from core.elevenlabs_speech import ElevenLabsError, check_catalog_key
+            try:
+                check_catalog_key(key, timeout=timeout)
+            except ElevenLabsError as exc:
+                return {"provider": title, "key": mask_api_key(key), "status": exc.status, "detail": str(exc)}
+            return {"provider": title, "key": mask_api_key(key), "status": "VALID",
+                    "detail": "Voice catalog access verified. Test the selected voice in Engine & Voice."}
         elif name == "openweather":
             from openweather import probe_weather_key
             probe_weather_key(key, timeout)

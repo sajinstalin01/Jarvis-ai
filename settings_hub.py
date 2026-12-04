@@ -6,6 +6,8 @@ background workers.
 """
 from __future__ import annotations
 
+from threading import Thread
+
 from PyQt6.QtCore import Qt, QTime, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -185,6 +187,7 @@ class EngineSettingsDialog(QDialog):
     """Configure the three stages used by the active desktop assistant."""
 
     saved = pyqtSignal()
+    eleven_finished = pyqtSignal(str, object)
 
     def __init__(self, parent, preview=None):
         super().__init__(parent)
@@ -253,12 +256,37 @@ class EngineSettingsDialog(QDialog):
         self._volume = QLineEdit(str(system.get("volume") or "100"))
         form.addRow("System speech speed · 90–280 WPM", self._rate)
         form.addRow("System speech volume · 0–100", self._volume)
-        self._eleven_voice = QLineEdit(eleven.get("voice_id", ""))
         from core.elevenlabs_speech import DEFAULT_MODEL as ELEVEN_DEFAULT
-        self._eleven_model = QLineEdit(eleven.get("model") or ELEVEN_DEFAULT)
-        self._eleven_voice.setPlaceholderText("Choose automatically from your accessible default voices")
+        self._eleven_voice = QComboBox()
+        self._eleven_voice.setEditable(True)
+        self._eleven_voice.addItem("Automatic voice", "")
+        if eleven.get("voice_id"):
+            self._eleven_voice.setEditText(eleven["voice_id"])
+        self._eleven_model = QComboBox()
+        self._eleven_model.setEditable(True)
+        self._eleven_model.addItem("Eleven Flash v2.5", ELEVEN_DEFAULT)
+        if eleven.get("model") and eleven["model"] != ELEVEN_DEFAULT:
+            self._eleven_model.setEditText(eleven["model"])
         form.addRow("ElevenLabs voice ID (optional)", self._eleven_voice)
         form.addRow("ElevenLabs model", self._eleven_model)
+        eleven_actions = QHBoxLayout()
+        self._eleven_catalog = QPushButton("Load voices and models")
+        self._eleven_test = QPushButton("Test ElevenLabs speech")
+        self._eleven_catalog.clicked.connect(lambda: self._start_eleven("catalog"))
+        self._eleven_test.clicked.connect(lambda: self._start_eleven("test"))
+        eleven_actions.addWidget(self._eleven_catalog)
+        eleven_actions.addWidget(self._eleven_test)
+        manage_keys = getattr(parent, "_open_api_key_settings", None)
+        if manage_keys:
+            key_button = QPushButton("API keys")
+            key_button.clicked.connect(lambda: manage_keys(provider="elevenlabs"))
+            eleven_actions.addWidget(key_button)
+        form.addRow(eleven_actions)
+        self._eleven_result = QLabel()
+        self._eleven_result.setWordWrap(True)
+        self._eleven_result.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow(self._eleven_result)
+        self.eleven_finished.connect(self._finish_eleven)
         self._llm_enabled = QCheckBox("Allow this AI provider")
         self._llm_enabled.setChecked(self._get_settings(self._selectors["llm"].currentData()).get("enabled", True))
         self._selectors["llm"].currentIndexChanged.connect(self._load_provider_enabled)
@@ -304,7 +332,71 @@ class EngineSettingsDialog(QDialog):
             selected = self._system_voice.itemData(current) or ""
         return {"studio-tts": self._studio_config(),
                 "system-tts": {"voice_name": selected, "rate": self._rate.text(), "volume": self._volume.text()},
-                "elevenlabs-tts": {"voice_id": self._eleven_voice.text().strip(), "model": self._eleven_model.text().strip()}}
+                "elevenlabs-tts": self._eleven_config()}
+
+    @staticmethod
+    def _combo_value(control):
+        index = control.currentIndex()
+        typed = control.currentText().strip()
+        return (control.itemData(index) or "") if index >= 0 and typed == control.itemText(index) else typed
+
+    def _eleven_config(self):
+        return {"voice_id": self._combo_value(self._eleven_voice), "model": self._combo_value(self._eleven_model)}
+
+    def _start_eleven(self, action):
+        from core.elevenlabs_speech import load_catalog, render_elevenlabs
+
+        config = self._eleven_config()
+        self._eleven_catalog.setEnabled(False)
+        self._eleven_test.setEnabled(False)
+        self._eleven_result.setText("Contacting ElevenLabs…" if action == "catalog" else "Testing the selected voice and model…")
+
+        def work():
+            try:
+                if action == "catalog":
+                    result = load_catalog()
+                else:
+                    import io
+                    import wave
+                    wav = render_elevenlabs("JARVIS voice check.", config)
+                    with wave.open(io.BytesIO(wav), "rb") as audio:
+                        if audio.getnframes() < 1:
+                            raise ValueError("ElevenLabs returned empty speech.")
+                    result = "ElevenLabs synthesized speech with the selected voice and model. Use Preview voice to hear it."
+            except (RuntimeError, ValueError) as exc:
+                result = str(exc)
+            except (OSError, TypeError, AttributeError):
+                result = "The ElevenLabs check could not finish."
+            try:
+                self.eleven_finished.emit(action, result)
+            except RuntimeError:
+                pass
+
+        Thread(target=work, name="JarvisElevenLabsCheck", daemon=True).start()
+
+    def _finish_eleven(self, action, result):
+        self._eleven_catalog.setEnabled(True)
+        self._eleven_test.setEnabled(True)
+        if isinstance(result, str):
+            self._eleven_result.setText(result)
+            return
+        voices, models, warning = result
+        saved = self._eleven_config()
+        self._eleven_voice.clear()
+        self._eleven_voice.addItem("Automatic voice", "")
+        for item in voices:
+            self._eleven_voice.addItem(f"{item.name} · {item.identifier}", item.identifier)
+        if models:
+            self._eleven_model.clear()
+            for item in models:
+                self._eleven_model.addItem(f"{item.name} · {item.identifier}", item.identifier)
+        for control, value in ((self._eleven_voice, saved["voice_id"]), (self._eleven_model, saved["model"])):
+            index = control.findData(value)
+            if index >= 0:
+                control.setCurrentIndex(index)
+            else:
+                control.setEditText(value)
+        self._eleven_result.setText(f"{len(voices):,} voices and {len(models):,} speech models listed. {warning}".strip())
 
     def _studio_config(self):
         return {**self._get_settings("studio-tts"), "voice_id": self._voice.currentText(),
@@ -328,6 +420,14 @@ class EngineSettingsDialog(QDialog):
             self._speech_hint.setText("Enter a language code such as en-IN, en-GB, or ml-IN.")
             return
         changes = self._engine_configs()
+        from core.elevenlabs_speech import normalize_model_id, normalize_voice_id
+        try:
+            eleven = changes["elevenlabs-tts"]
+            eleven["voice_id"] = normalize_voice_id(eleven["voice_id"])
+            eleven["model"] = normalize_model_id(eleven["model"])
+        except ValueError as exc:
+            self._eleven_result.setText(str(exc))
+            return
         if pipeline["llm"]:
             changes[pipeline["llm"]] = {"model": self._model.text().strip(), "enabled": self._llm_enabled.isChecked()}
         try:

@@ -17,6 +17,7 @@ qrcode[pil]>=7.4
 # Optional permission-gated desktop input, window management and display enumeration
 pyautogui>=0.9.54
 pygetwindow>=0.0.9
+pywinauto>=0.6.9; platform_system == "Windows"
 screeninfo>=0.8.1
 # Optional Windows master-volume level control
 pycaw>=20240210; platform_system == "Windows"

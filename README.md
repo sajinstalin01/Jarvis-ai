@@ -58,7 +58,7 @@ The development branch accepts sequences such as “Open Chrome, search for Pyth
 
 Clear requests for supported actions are handled locally. For some less direct app requests, JARVIS may ask your configured chat provider to interpret the wording and show the suggested action for your approval. Closing an app requires confirmation and gives the app a chance to prompt you to save. Questions still go to your chat provider.
 
-“Open Chrome and search for Python tutorials” runs a web search. “Open WhatsApp and search contact name ‘Alex’ and type message ‘I’ll be there at six.’” opens the app and a panel with **Copy contact** and **Copy draft**. Search for the person in the app and verify the result. The panel also works for search and draft requests in other installed apps.
+“Open Chrome and search for Python tutorials” runs a web search. “Open WhatsApp” opens the app and the editable JARVIS search and draft panel. Type or say “Search WhatsApp for Alex” followed by “Draft message I’ll be there at six.” The panel fills the Windows app’s search field when it can identify that field. In WhatsApp Web, use **Copy contact** and paste into WhatsApp search. Choose the correct result in WhatsApp. You can also say “Select contact number plus [country code and digits]” and use **Open selected chat** to confirm an exact number. [WhatsApp and ElevenLabs setup](docs/NEXT_GENERATION.md)
 
 ## Command shortcuts
 
@@ -78,7 +78,7 @@ Clear requests for supported actions are handled locally. For some less direct a
 - `launch chrome`, `launch brave`, `launch vscode`, `launch android studio`, `launch photoshop`, `launch vlc`, `launch discord`, `launch telegram`
 - `launch disk cleanup`, `launch computer management`, `launch network connections`, `launch system properties`
 - `launch zoom`, `launch teams`, `launch slack`, `launch notion`, `launch obsidian`, `launch cursor`, `launch docker desktop`, `launch blender`, `launch gimp`, `launch figma`, `launch postman`, `launch filezilla`
-- `open whatsapp` or `launch whatsapp` (opens WhatsApp Desktop only)
+- `open whatsapp` or `launch whatsapp` (opens the search and draft panel and starts WhatsApp Desktop or WhatsApp Web)
 - `launch chrome search git` or `open chrome search git` (launches Chrome and searches Google)
 
 ## App discovery and interaction permissions

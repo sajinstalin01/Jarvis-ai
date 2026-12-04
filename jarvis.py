@@ -129,7 +129,7 @@ from ui import JarvisUI, apply_realistic_theme, polish_window
 from font_manager import (get_font_settings, install_font_menu, load_custom_fonts)
 from open_command import is_web_browser, parse_app_followup, parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
-from jarvis_ai import generate_response
+from jarvis_ai import ReplyPrefixFilter, clean_assistant_reply, generate_response
 from core.action_suggestions import SYSTEM_INSTRUCTION, is_suggestion_candidate, parse_suggestion
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
 from core.command_control import control_action, normalize as normalize_command_control
@@ -799,6 +799,8 @@ class JarvisBridge:
 
     def _local_command(self, text, *, interpret=True):
         raw = text.strip()
+        if whatsapp := self.app_control.whatsapp_request(raw):
+            return self.app_control.run_whatsapp(whatsapp)
         followup = parse_app_followup(raw)
         if followup:
             if followup.web:
@@ -1166,8 +1168,9 @@ class JarvisBridge:
         request = self._next_task()
         task_state = "complete"
         try:
+            whatsapp = self.app_control.whatsapp_request(body)
             try:
-                steps = plan_request(body, browser=self._last_browser)
+                steps = () if whatsapp else plan_request(body, browser=self._last_browser)
             except ValueError as error:
                 steps = ()
                 local = str(error)
@@ -1194,7 +1197,9 @@ class JarvisBridge:
             # on the GUI thread. Provider/network calls are dispatched separately.
             if local is None:
                 self.ui.task_event(request, "Request", "running", "Checking supported desktop actions.")
-                if self._last_browser and routed and routed.startswith("search ") and re.match(r"(?:search for|look up)\b", body, re.I):
+                if whatsapp:
+                    local = self.app_control.run_whatsapp(whatsapp)
+                elif self._last_browser and routed and routed.startswith("search ") and re.match(r"(?:search for|look up)\b", body, re.I):
                     local = self._open_target(self._last_browser, routed[7:])
                 else:
                     local = self._local_command(routed or body or prompt, interpret=False)
@@ -1260,17 +1265,20 @@ class JarvisBridge:
                     self._voice_relay.action_suggested.emit(suggestion, voice_turn, generation, request, conversation)
                     return
             context, memories = self._context(prompt, conversation)
+            reply_filter = ReplyPrefixFilter(
+                lambda text, reset: self._voice_relay.delta_requested.emit(
+                    request, conversation, generation, text, reset,
+                )
+            )
             answer, provider = generate_response(
                 prompt, context=context, saved_memories=memories, **models,
                 timeout=20,
                 address=address, style=style, cancelled=cancel.is_set,
-                on_delta=lambda text, reset: self._voice_relay.delta_requested.emit(
-                    request, conversation, generation, text, reset,
-                ),
+                on_delta=reply_filter.feed,
             )
             if not cancel.is_set():
                 self._voice_relay.answer_requested.emit(
-                    str(answer), str(provider or ""), voice_turn, generation, request, conversation,
+                    clean_assistant_reply(str(answer)), str(provider or ""), voice_turn, generation, request, conversation,
                 )
         except Exception as exc:
             if not cancel.is_set():

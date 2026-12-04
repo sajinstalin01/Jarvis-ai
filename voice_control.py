@@ -609,7 +609,8 @@ class VoiceController:
         except Exception as exc:
             if self._speech_cancelled(generation):
                 return True
-            detail = str(exc)[:190] if type(exc) in (RuntimeError, ValueError) else type(exc).__name__
+            from core.elevenlabs_speech import ElevenLabsError
+            detail = str(exc)[:190] if type(exc) in (RuntimeError, ValueError) or isinstance(exc, ElevenLabsError) else type(exc).__name__
             name = "ElevenLabs" if renderer else "Gemini Studio"
             self._status(f"{name} unavailable ({detail}). Trying the next configured voice.")
             return False
