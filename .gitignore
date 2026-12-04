@@ -24,4 +24,5 @@ memory/long_term.json
 
 # Local permission choices
 config/app_permissions.json
+/config/.app-permissions-*.tmp
 

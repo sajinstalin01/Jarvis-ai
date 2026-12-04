@@ -13,6 +13,7 @@ import platform
 import struct
 from ctypes import wintypes
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent
@@ -127,13 +128,12 @@ class PermissionStore:
 
     def __init__(self, path: str | os.PathLike | None = None):
         self.path = Path(path) if path is not None else DEFAULT_PERMISSION_FILE
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._permissions = {key: bool(info["default"]) for key, info in PERMISSION_INFO.items()}
         self._load()
 
     def _load(self) -> None:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_bytes())
             saved = data.get("permissions", {}) if isinstance(data, dict) else {}
             try:
                 version = int(data.get("version", 1)) if isinstance(data, dict) else 1
@@ -146,19 +146,24 @@ class PermissionStore:
             if version < 3:
                 for key in ("desktop_input", "window_control", "system_settings", "system_power"):
                     self._permissions[key] = True
-                self._save()
+                self._save(self._permissions)
         except (OSError, ValueError, TypeError):
             # If settings are missing/corrupt, use safe defaults.
             return
 
-    def _save(self) -> None:
+    def _save(self, permissions) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps({"version": 3, "permissions": self._permissions}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        tmp.replace(self.path)
+        temp = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False,
+                                    prefix=".app-permissions-", suffix=".tmp") as handle:
+                temp = Path(handle.name)
+                json.dump({"version": 3, "permissions": permissions}, handle, indent=2)
+                handle.write("\n")
+            temp.replace(self.path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
 
     def has(self, permission: str) -> bool:
         key = resolve_permission(permission)
@@ -168,14 +173,15 @@ class PermissionStore:
         key = resolve_permission(permission)
         if not key:
             return False
-        self._permissions[key] = bool(enabled)
-        self._save()
+        updated = {**self._permissions, key: bool(enabled)}
+        self._save(updated)
+        self._permissions = updated
         return True
 
     def set_all(self, enabled: bool) -> None:
-        for key in PERMISSION_INFO:
-            self._permissions[key] = bool(enabled)
-        self._save()
+        updated = dict.fromkeys(PERMISSION_INFO, bool(enabled))
+        self._save(updated)
+        self._permissions = updated
 
     def summary(self) -> str:
         rows = []

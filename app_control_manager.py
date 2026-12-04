@@ -408,7 +408,10 @@ class AppControlManager:
         if not raw:
             return None
 
-        permission_response = self._permission_command(raw)
+        try:
+            permission_response = self._permission_command(raw)
+        except OSError:
+            return "JARVIS could not save the permission change. Check access to the configuration folder."
         if permission_response is not None:
             return permission_response
 

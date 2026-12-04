@@ -149,3 +149,11 @@ The ElevenLabs cloud integration has been removed from the active JARVIS bridge,
 - **File transfer tests aligned with the safety contract:** move and rename are preview-only until the explicit `fm transfer confirm` command. Tests now assert that source/destination state is unchanged before confirmation and verify the final transfer afterward.
 - **Qt thread-boundary review:** all remaining `QWidget.setParent` calls in `ui.py` are guarded by an owning-thread comparison. Worker-originated HUD updates use queued Qt signals. A source-level regression test covers these boundaries; a Windows interactive GUI smoke test is still required to validate runtime behavior on the target desktop.
 - **Permission model:** desktop input, window control, system settings and system power are enabled by default in the JARVIS permission store. This is an application-level default, not a Windows UAC or OS privilege grant. Destructive/meaningful actions continue to use action-specific confirmation; Windows may still display its own elevation or privacy prompts.
+
+## Startup and crash review
+
+- Reproduced startup errors with non-object identity settings, invalid saved names, damaged font settings, and malformed provider settings. JARVIS now opens with valid settings and defaults for the damaged values. Local identity and API settings also accept JSON with a Unicode byte-order mark.
+- Reproduced a failed launch with damaged SQLite databases. Affected services now open a temporary session database and report the failure. Existing database files stay in their original locations. The startup regression test checks that their contents are unchanged.
+- Fixed the launch path that exited after a successful PyQt6 repair. Packaged builds report an installation error if Qt is unavailable. The Windows launcher returns the application’s exit code.
+- Moved periodic system monitoring off the GUI thread. Network counters can be unavailable while the other metrics continue to update. Failed permission writes keep the last active settings.
+- The GitHub Actions test job now installs the declared dependencies. A Windows offscreen test exercised the actual launch and shutdown sequence with damaged local data.

@@ -11,14 +11,14 @@ if errorlevel 1 (
   set "PYTHON_CMD=py"
 )
 
-if not exist .venv (
+if not exist ".venv\Scripts\python.exe" (
   %PYTHON_CMD% -m venv .venv
   if errorlevel 1 goto error
 )
 call .venv\Scripts\activate.bat
-python -m pip install --upgrade pip
+".venv\Scripts\python.exe" -m pip install --upgrade pip
 if errorlevel 1 echo Warning: pip upgrade failed; continuing...
-pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 if /i "%~1"=="--install-only" exit /b 1
 if errorlevel 1 echo Warning: dependency installation failed; check the output above.
 
@@ -28,16 +28,18 @@ if /i "%~1"=="--install-only" exit /b 0
 if exist .git (
   echo.
   echo Checking GitHub for JARVIS updates using update_config.json...
-  python auto_update.py
+  ".venv\Scripts\python.exe" auto_update.py
   if errorlevel 1 echo Update was skipped or failed. JARVIS will still start.
   echo.
 ) else (
   echo This folder is not a Git checkout. GitHub auto-update is unavailable.
 )
 
-python jarvis.py
+".venv\Scripts\python.exe" jarvis.py
+set "JARVIS_EXIT_CODE=%errorlevel%"
+if not "%JARVIS_EXIT_CODE%"=="0" echo JARVIS exited with code %JARVIS_EXIT_CODE%. See the error above.
 pause
-exit /b 0
+exit /b %JARVIS_EXIT_CODE%
 
 :python_error
 echo Python was not found. Install Python 3.10+ and enable Add Python to PATH.

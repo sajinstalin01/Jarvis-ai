@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app_permissions import (
     PERMISSION_INFO,
@@ -53,6 +54,30 @@ class PermissionStoreTests(unittest.TestCase):
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertIs(data["permissions"]["type_text"], True)
 
+    def test_unavailable_permissions_directory_does_not_block_initialization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = Path(tmp) / "existing-file"
+            blocked.write_text("keep this file", encoding="utf-8")
+            store = PermissionStore(blocked / "permissions.json")
+            self.assertFalse(store.has("type"))
+            with self.assertRaises(OSError):
+                store.set("type", True)
+            with self.assertRaises(OSError):
+                store.set_all(True)
+            self.assertFalse(store.has("type"))
+            self.assertEqual(blocked.read_text(encoding="utf-8"), "keep this file")
+
+    def test_failed_permission_replace_keeps_last_saved_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "permissions.json"
+            store = PermissionStore(path)
+            store.set("type", True)
+            with patch.object(Path, "replace", side_effect=PermissionError("file is in use")):
+                with self.assertRaises(PermissionError):
+                    store.set("type", False)
+            self.assertTrue(store.has("type"))
+            self.assertTrue(PermissionStore(path).has("type"))
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
     def test_unknown_permission_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PermissionStore(Path(tmp) / "permissions.json")

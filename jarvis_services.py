@@ -50,7 +50,7 @@ class JarvisStore:
             connection.close()
 
     def _init_db(self):
-        with self._connect() as db:
+        with self._connect(timeout=1) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

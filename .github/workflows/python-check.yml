@@ -13,7 +13,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+      - name: Install JARVIS dependencies
+        run: python -m pip install -r requirements.txt
       - name: Compile Python source
         run: python -m compileall -q .
       - name: Run JARVIS service tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          JARVIS_DISABLE_PYQT6_AUTO_REPAIR: "1"
         run: python -m unittest discover -s tests -v

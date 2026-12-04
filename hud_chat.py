@@ -2,7 +2,7 @@
 from html import escape
 import re
 from uuid import uuid4
-from sqlite3 import OperationalError
+from sqlite3 import DatabaseError
 
 from PyQt6.QtCore import QSignalBlocker, QTimer
 from PyQt6.QtGui import QTextDocument
@@ -66,7 +66,7 @@ class ChatWorkspace(QWidget):
     def refresh_sessions(self):
         try:
             rows = self.store.conversations() if self.store else []
-        except OperationalError:
+        except DatabaseError:
             return
         with QSignalBlocker(self.sessions):
             self.sessions.clear()
@@ -99,7 +99,11 @@ class ChatWorkspace(QWidget):
         if any(conversation == self.current for conversation, _ in self._drafts.values()):
             QMessageBox.information(self, "Conversation is active", "Stop the active response before deleting this conversation.")
             return
-        self.store.delete_conversation(self.current)
+        try:
+            self.store.delete_conversation(self.current)
+        except DatabaseError:
+            QMessageBox.warning(self, "Saved conversations", "The conversation database is unavailable. Try again after checking local storage.")
+            return
         self.current = "legacy"
         self.refresh_sessions()
         self.reload()
@@ -107,7 +111,11 @@ class ChatWorkspace(QWidget):
     def regenerate(self):
         if not self.store:
             return
-        rows = self.store.search_history(limit=50, conversation=self.current)
+        try:
+            rows = self.store.search_history(limit=50, conversation=self.current)
+        except DatabaseError:
+            QMessageBox.warning(self, "Saved conversations", "JARVIS could not read the conversation database.")
+            return
         prompt = next((row["content"] for row in rows if row["speaker"].upper() in {"BOSS", "USER", "YOU"}), "")
         if prompt:
             self.window._dashboard.command(prompt)
@@ -127,7 +135,7 @@ class ChatWorkspace(QWidget):
             self._history = list(reversed(self.store.search_history(
                 self.query.text(), limit=80, conversation=self.current,
             ))) if self.store else []
-        except OperationalError:
+        except DatabaseError:
             return
         self._render()
 

@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -20,21 +21,13 @@ import time
 import urllib.parse
 import webbrowser
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 
-from core.api_key_manager import load_environment_defaults, save_api_settings
+from core.api_key_manager import load_environment_defaults
 
 load_environment_defaults(ROOT / ".env")
-
-CONFIG_DIR = ROOT / "config"
-API_FILE = CONFIG_DIR / "api_keys.json"
-if not API_FILE.exists():
-    save_api_settings({
-        "os_system": {"Windows": "windows", "Darwin": "mac"}.get(platform.system(), "linux"),
-        "assistant_name": "JARVIS",
-    })
-
 
 def _load_pyqt6():
     """Import the Qt classes required by JARVIS."""
@@ -67,14 +60,18 @@ def _repair_pyqt6_install():
     )
 
 
-try:
-    QObject, Qt, pyqtSignal, QApplication = _load_pyqt6()
-except (ImportError, OSError) as first_error:
+def _ensure_pyqt6():
+    try:
+        return _load_pyqt6()
+    except (ImportError, OSError) as error:
+        first_error = error
+
     # The old message told users to install requirements, but did not ensure pip
     # targeted the Python interpreter actually launching this file. Try a focused
     # repair once; set JARVIS_DISABLE_PYQT6_AUTO_REPAIR=1 to disable network changes.
     repair_error = ""
-    disabled = os.getenv("JARVIS_DISABLE_PYQT6_AUTO_REPAIR", "").strip().casefold() in {
+    frozen = getattr(sys, "frozen", False)
+    disabled = frozen or os.getenv("JARVIS_DISABLE_PYQT6_AUTO_REPAIR", "").strip().casefold() in {
         "1", "true", "yes", "on"
     }
     if not disabled:
@@ -85,13 +82,13 @@ except (ImportError, OSError) as first_error:
                 repair_error = repair_log[-2500:]
             else:
                 # Remove any partially imported modules before retrying the wheel.
-                for module_name in tuple(sys.modules):
-                    if module_name == "PyQt6" or module_name.startswith("PyQt6."):
-                        sys.modules.pop(module_name, None)
+                # Keep successfully imported extension modules. Re-importing
+                # QtCore after QtWidgets failed can leave duplicate SIP types.
                 importlib.invalidate_caches()
                 try:
-                    QObject, Qt, pyqtSignal, QApplication = _load_pyqt6()
+                    qt = _load_pyqt6()
                     print("[JARVIS] PyQt6 repair succeeded.")
+                    return qt
                 except (ImportError, OSError) as retry_error:
                     repair_error = f"Import still fails after repair: {retry_error}"
         except (OSError, subprocess.SubprocessError) as repair_exc:
@@ -113,16 +110,24 @@ except (ImportError, OSError) as first_error:
         f"Initial import error: {first_error}",
         qt_versions,
         "",
-        "Try repairing PyQt6 with the same Python interpreter:",
-        f'"{sys.executable}" -m pip install --upgrade --force-reinstall --no-cache-dir "PyQt6>=6.7.0"',
-        f'"{sys.executable}" -m pip install -r "{ROOT / "requirements.txt"}"',
-        "If the error mentions a missing DLL on Windows, install/update the Microsoft Visual C++ 2015–2022 Redistributable.",
     ]
-    if disabled:
+    if frozen:
+        details.append("Reinstall the packaged application or rebuild it from the source checkout.")
+    else:
+        details.extend([
+            "Try repairing PyQt6 with the same Python interpreter:",
+            f'"{sys.executable}" -m pip install --upgrade --force-reinstall --no-cache-dir "PyQt6>=6.7.0"',
+            f'"{sys.executable}" -m pip install -r "{ROOT / "requirements.txt"}"',
+            "If the error mentions a missing DLL on Windows, check the Microsoft Visual C++ Redistributable.",
+        ])
+    if disabled and not frozen:
         details.append("Automatic repair was disabled by JARVIS_DISABLE_PYQT6_AUTO_REPAIR.")
     elif repair_error:
         details.extend(["", "Repair diagnostic:", repair_error])
     raise SystemExit("\n".join(details)) from first_error
+
+
+QObject, Qt, pyqtSignal, QApplication = _ensure_pyqt6()
 
 import ui as _ui_module
 from ui import JarvisUI, apply_realistic_theme, polish_window
@@ -197,11 +202,21 @@ class _VoiceCommandRelay(QObject):
 class JarvisBridge:
     def __init__(self, ui: JarvisUI):
         self.ui = ui
-        self.store = JarvisStore()
+        self._reminder_stop = threading.Event()
+        self._session_storage = None
+        self.store, memory_persistent = self._open_local_store(
+            "Memory and history", JarvisStore, lambda folder: JarvisStore(folder / "jarvis.sqlite3"),
+        )
         from memory.memory_manager import all_entries_for_ui
-        self.store.import_legacy_memories(all_entries_for_ui())
+        try:
+            self.store.import_legacy_memories(all_entries_for_ui())
+        except (OSError, sqlite3.DatabaseError) as exc:
+            self.ui.write_log(f"MEMORY: Legacy memory import could not finish ({type(exc).__name__}).")
         from features.hub import FeatureHub
-        self._feature_hub = FeatureHub(ROOT, bridge=self)
+        self._feature_hub, _ = self._open_local_store(
+            "Tasks and workflows", lambda: FeatureHub(ROOT, bridge=self),
+            lambda folder: FeatureHub(ROOT, bridge=self, data_dir=folder),
+        )
         self.app_control = AppControlManager(ui)
         self._windows_tools = None
         self.ui._win.installed_app_names = self.app_control.installed_app_names
@@ -212,11 +227,16 @@ class JarvisBridge:
         from features.device_integrations import DeviceIntegrationHub
         from features.system_watch import SystemWatch
         self.device_hub = DeviceIntegrationHub(ROOT, confirm=self.app_control._confirm)
-        self.system_watch = SystemWatch(ROOT)
+        self.system_watch, _ = self._open_local_store(
+            "System monitor", lambda: SystemWatch(ROOT),
+            lambda folder: SystemWatch(ROOT, data_dir=folder),
+        )
+        self._feature_hub.system_watch = self.system_watch
         self._voice_relay = _VoiceCommandRelay()
         # A GUI-thread-owned timer samples lightweight OS counters. All widget
         # logging stays on the Qt thread, avoiding cross-thread QObject parenting.
         from PyQt6.QtCore import QTimer
+        self._watch_sampling = threading.Lock()
         self._watch_timer = QTimer(self._voice_relay)
         self._watch_timer.setInterval(15000)
         self._watch_timer.timeout.connect(self._system_watch_tick)
@@ -270,7 +290,6 @@ class JarvisBridge:
         self._remote_vpn = PrivateVpn()
         self._remote_warning = ""
         self._network_discovery = threading.Lock()
-        self._reminder_stop = threading.Event()
         self._last_briefing_day = None
         self._api_check_lock = threading.Lock()
         self.tray = None
@@ -300,7 +319,9 @@ class JarvisBridge:
         self.ui._win.voice_chat_enabled = self._voice.voice_chat_enabled
         self.ui._win.dashboard_tasks = self._feature_hub.dashboard_tasks
         self.ui._win._dashboard.refresh()
-        self.ui._win._dashboard.boot_status('memory', 'Memory database loaded')
+        self.ui._win._dashboard.boot_status(
+            "memory", "Memory database loaded" if memory_persistent else "Memory using temporary session storage",
+        )
         if self.app_control.permissions.has("app_list"):
             self.ui._win._dashboard.scan_dock()
         if any(get_api_keys(provider) for provider in ("groq", "gemini", "openai", "elevenlabs")):
@@ -331,16 +352,39 @@ class JarvisBridge:
         if not any(get_api_keys(provider) for provider in ("groq", "gemini", "openai")):
             self.ui.write_log("SYS: Local commands are ready. Open Settings → API Keys to configure AI chat.")
 
-    def _system_watch_tick(self):
-        """Runs on the Qt thread; monitor only OS counters and local task deadlines."""
-        if not self.system_watch.enabled():
-            return
+    def _open_local_store(self, title, open_default, open_temporary):
         try:
-            result = self.system_watch.sample()
-            for alert in result.get("alerts", []):
-                self.ui.write_log("SYSTEM WATCH: " + alert)
-        except Exception as exc:
-            self._voice_relay.log_requested.emit("SYSTEM WATCH: " + type(exc).__name__ + ": " + str(exc))
+            return open_default(), True
+        except (OSError, sqlite3.DatabaseError) as exc:
+            if self._session_storage is None:
+                self._session_storage = TemporaryDirectory(prefix="jarvis-session-", ignore_cleanup_errors=True)
+            alternate = open_temporary(Path(self._session_storage.name))
+            self.ui.write_log(
+                f"SYS: {title} could not open its local database ({type(exc).__name__}). "
+                "Changes in this session are temporary. The original files were kept."
+            )
+            return alternate, False
+
+    def _system_watch_tick(self):
+        """Keep hardware reads and SQLite waits outside the Qt event loop."""
+        if not self.system_watch.enabled() or not self._watch_sampling.acquire(blocking=False):
+            return
+
+        def sample():
+            try:
+                result = self.system_watch.sample()
+                messages = result.get("alerts", [])
+                if result.get("error"):
+                    messages = [result["error"]]
+            except Exception as exc:
+                messages = [f"Sample unavailable ({type(exc).__name__})."]
+            finally:
+                self._watch_sampling.release()
+            if not self._reminder_stop.is_set():
+                for message in messages:
+                    self._voice_relay.log_requested.emit("SYSTEM WATCH: " + message)
+
+        threading.Thread(target=sample, daemon=True, name="JarvisSystemWatch").start()
 
     def _log_on_ui(self, message):
         """Only mutate Qt widgets from the GUI thread."""

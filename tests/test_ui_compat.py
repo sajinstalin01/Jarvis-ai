@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 
@@ -32,6 +33,33 @@ class UICompatibilityTests(unittest.TestCase):
         self.assertTrue(memory_manager.forget("favorite_editor", "preferences"))
         self.assertEqual(memory_manager.all_entries_for_ui(), [])
 
+    def test_invalid_provider_and_plugin_settings_are_ignored_individually(self):
+        data = {
+            "pipeline": {"tts": ["invalid"], "llm": "groq"},
+            "providers": {"groq": {"model": "valid-model"}, "studio-tts": None,
+                          "elevenlabs-tts": {"voice_id": 123, "model": None, "enabled": [], "rate": 170}},
+            "stt_language": {"invalid": True},
+            "plugin_config": {"sample": None},
+            "calendar_files": [None, "agenda.ics"],
+        }
+        config_manager.FILE.write_bytes(json.dumps(data).encode("utf-16"))
+        from providers.registry import selected
+        self.assertEqual(selected("tts"), ("", {}))
+        self.assertEqual(selected("llm"), ("groq", {"model": "valid-model"}))
+        self.assertEqual(config_manager.get_provider_config("elevenlabs-tts"), {"rate": 170})
+        self.assertEqual(config_manager.get_provider_config("studio-tts"), {})
+        self.assertEqual(config_manager.get_plugin_config("sample"), {})
+        self.assertEqual(config_manager.get_state()["calendar_files"], ["agenda.ics"])
+        self.assertEqual(config_manager.get_state()["stt_language"], "en-US")
+
+    def test_settings_defaults_are_independent_between_reads(self):
+        config_manager.get_state()["providers"]["discard"] = {"model": "test"}
+        self.assertEqual(config_manager.get_provider_config("discard"), {})
+
+    def test_legacy_memory_ignores_damaged_entries(self):
+        memory_manager.FILE.write_text('[null, {"key": "editor", "value": "VS Code"}, 5]', encoding="utf-8")
+        memory_manager.remember("music", "Jazz")
+        self.assertEqual({entry["key"] for entry in memory_manager.all_entries_for_ui()}, {"editor", "music"})
 
 if __name__ == "__main__":
     unittest.main()

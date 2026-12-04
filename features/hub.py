@@ -16,11 +16,12 @@ def _inside(p,root):
     try: Path(p).resolve().relative_to(Path(root).resolve()); return True
     except (ValueError,OSError): return False
 class FeatureHub:
-    def __init__(self,root,bridge=None):
-        self.root=Path(root).resolve(); self.bridge=bridge; self.data=self.root/"jarvis_data"; self.data.mkdir(parents=True,exist_ok=True)
+    def __init__(self,root,bridge=None,*,data_dir=None):
+        self.root=Path(root).resolve(); self.bridge=bridge; self.data=Path(data_dir) if data_dir is not None else self.root/"jarvis_data"
+        self.data.mkdir(parents=True,exist_ok=True)
         self.dbpath=self.data/"features.sqlite3"; self.projects_file=self.data/"projects.json"; self.workflow_file=self.data/"visual_workflows.json"
         self.plugins=self.root/"plugins"; self.backups=self.data/"backups"; self.staging=self.data/"restore_staging"
-        with self.db() as c:
+        with self.db(timeout=1) as c:
             c.executescript("CREATE TABLE IF NOT EXISTS edges(id INTEGER PRIMARY KEY,src TEXT,rel TEXT,dst TEXT,UNIQUE(src,rel,dst)); CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,content TEXT,digest TEXT); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,action TEXT,result TEXT); CREATE TABLE IF NOT EXISTS timings(id INTEGER PRIMARY KEY,name TEXT,ms REAL); CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,due_at TEXT,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS workflow_runs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL); CREATE TABLE IF NOT EXISTS workflow_schedules(id INTEGER PRIMARY KEY, name TEXT NOT NULL, due_at TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);")
             columns={row[1] for row in c.execute("PRAGMA table_info(tasks)")}
             if "priority" not in columns: c.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
@@ -28,6 +29,13 @@ class FeatureHub:
             if "repeat_minutes" not in schedule_columns:
                 c.execute("ALTER TABLE workflow_schedules ADD COLUMN repeat_minutes INTEGER NOT NULL DEFAULT 0")
         self.file_manager = FileManager(audit=self.audit)
+
+    def _monitor(self):
+        if getattr(self, "system_watch", None) is None:
+            from features.system_watch import SystemWatch
+            self.system_watch = SystemWatch(self.root, data_dir=self.data)
+        return self.system_watch
+
     @contextmanager
     def db(self, *, timeout=10):
         with closing(sqlite3.connect(self.dbpath, timeout=timeout)) as connection, connection:
@@ -39,22 +47,15 @@ class FeatureHub:
         s=str(cmd or "").strip(); p=s.casefold()
         try:
             if p in {"features","feature help","features help"}: return self.help()
-            if p in {"monitor","monitor status"}: return "System monitor is " + ("enabled" if getattr(self,"system_watch",None) and self.system_watch.enabled() else "disabled") + ". Use monitor on/off."
-            if p=="monitor on":
-                from features.system_watch import SystemWatch
-                self.system_watch=SystemWatch(self.root); return self.system_watch.set_enabled(True)
-            if p=="monitor off":
-                from features.system_watch import SystemWatch
-                self.system_watch=SystemWatch(self.root); return self.system_watch.set_enabled(False)
+            if p in {"monitor","monitor status"}: return "System monitor is " + ("enabled" if self._monitor().enabled() else "disabled") + ". Use monitor on/off."
+            if p in {"monitor on","monitor off"}:
+                return self._monitor().set_enabled(p=="monitor on")
             if p in {"monitor snapshot","monitor now"}:
-                from features.system_watch import SystemWatch
-                self.system_watch=SystemWatch(self.root); return self.system_watch.report()
+                return self._monitor().report()
             if p=="monitor history":
-                from features.system_watch import SystemWatch
-                self.system_watch=SystemWatch(self.root); return self.system_watch.history()
+                return self._monitor().history()
             if p=="monitor alerts":
-                from features.system_watch import SystemWatch
-                self.system_watch=SystemWatch(self.root); return self.system_watch.alerts()
+                return self._monitor().alerts()
             if p == "fm" or p.startswith("fm ") or p in {"file manager", "file manager help"}: return self.file_manager.dispatch(s)
             if p in {"tasks","tasks list"}: return self.tasks_list()
             if p=="tasks due": return self.tasks_list(due_only=True)

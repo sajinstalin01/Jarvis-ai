@@ -72,6 +72,16 @@ class ApiKeyManagerTests(unittest.TestCase):
                 with patch.dict(os.environ, {"GEMINI_API_KEY": "process"}):
                     self.assertEqual(get_api_keys("gemini", config=config), ["process", "pool", "saved"])
 
+    def test_damaged_environment_line_does_not_abort_startup(self):
+        from core.api_key_manager import load_environment_defaults
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            path = Path(directory) / ".env"
+            path.write_bytes(b"JARVIS_DAMAGED=bad\x00value\nJARVIS_VALID=ready\n")
+            load_environment_defaults(path)
+            self.assertNotIn("JARVIS_DAMAGED", os.environ)
+            self.assertEqual(os.environ["JARVIS_VALID"], "ready")
+
     def test_saving_a_new_key_preserves_existing_pools(self):
         from core.api_key_manager import save_api_settings
 

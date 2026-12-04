@@ -3,6 +3,7 @@
 Provider secrets remain in .env; this module stores UI preferences only.
 """
 from __future__ import annotations
+from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -27,11 +28,34 @@ _DEFAULT = {
 }
 
 def _read():
+    current = deepcopy(_DEFAULT)
     try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-        return {**_DEFAULT, **data}
-    except Exception:
-        return dict(_DEFAULT)
+        data = json.loads(FILE.read_bytes())
+    except (OSError, ValueError):
+        return current
+    if not isinstance(data, dict):
+        return current
+    current.update((key, value) for key, value in data.items()
+                   if key not in _DEFAULT or type(value) is type(_DEFAULT[key]))
+    current["calendar_files"] = [path for path in current["calendar_files"] if isinstance(path, str)]
+    current["pipeline"] = {kind: provider for kind, provider in current["pipeline"].items()
+                           if isinstance(provider, str)}
+    providers = {}
+    for provider, values in current["providers"].items():
+        if not isinstance(values, dict):
+            continue
+        settings = values.copy()
+        for key in ("api_key", "model", "voice_id", "voice_name"):
+            if key in settings and not isinstance(settings[key], str):
+                del settings[key]
+        if "enabled" in settings and type(settings["enabled"]) is not bool:
+            del settings["enabled"]
+        providers[provider] = settings
+    current["providers"] = providers
+    current["plugin_config"] = {
+        key: values for key, values in current["plugin_config"].items() if isinstance(values, dict)
+    }
+    return current
 
 def save_all(data=None, **kwargs):
     with _LOCK:
@@ -97,9 +121,15 @@ def get_provider_mode(): return _read().get("provider_mode", "auto")
 def get_sidecar_first(): return bool(_read().get("sidecar_first", False))
 def get_sidecar_provider(): return _read().get("sidecar_provider", "")
 def save_providers(mode="auto", pipeline=None, sidecar_first=False, sidecar_provider="", providers=None, **kwargs):
-    data = _read(); data.update(provider_mode=mode, pipeline=dict(pipeline or {}), sidecar_first=bool(sidecar_first), sidecar_provider=sidecar_provider, providers=dict(providers or {})); data.update(kwargs); save_all(data)
+    data = dict(provider_mode=mode, pipeline=dict(pipeline or {}), sidecar_first=bool(sidecar_first),
+                sidecar_provider=sidecar_provider, providers=dict(providers or {}))
+    data.update(kwargs)
+    save_all(data)
 def save_provider_config(provider_id, values):
-    data = _read(); data.setdefault("providers", {})[str(provider_id)] = dict(values); save_all(data)
+    with _LOCK:
+        providers = _read()["providers"]
+        providers[str(provider_id)] = dict(values)
+        save_all(providers=providers)
 def save_provider_selection(pipeline, changes, **preferences):
     with _LOCK:
         data = _read()

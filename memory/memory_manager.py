@@ -9,9 +9,9 @@ FILE = Path(__file__).resolve().parent / "long_term.json"
 _LOCK = RLock()
 def _read():
     try:
-        value = json.loads(FILE.read_text(encoding="utf-8"))
-        return value if isinstance(value, list) else []
-    except Exception: return []
+        value = json.loads(FILE.read_bytes())
+        return [record for record in value if isinstance(record, dict)] if isinstance(value, list) else []
+    except (OSError, ValueError): return []
 def _write(rows):
     FILE.parent.mkdir(parents=True, exist_ok=True); FILE.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
 def all_entries_for_ui():

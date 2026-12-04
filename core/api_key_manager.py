@@ -41,6 +41,8 @@ def read_environment_file(path: Path) -> dict[str, str]:
         return {}
     values = {}
     for line in lines:
+        if "\x00" in line:
+            continue
         match = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)", line)
         if not match:
             continue
@@ -80,7 +82,7 @@ def _provider_name(provider: str) -> str:
 
 def _read_config() -> dict[str, Any]:
     try:
-        value = json.loads(API_FILE.read_text(encoding="utf-8-sig"))
+        value = json.loads(API_FILE.read_bytes())
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
@@ -90,7 +92,7 @@ def save_api_settings(updates: dict[str, Any]) -> None:
     """Update local settings atomically while preserving existing key pools."""
     with _CONFIG_LOCK:
         try:
-            current = json.loads(API_FILE.read_text(encoding="utf-8-sig"))
+            current = json.loads(API_FILE.read_bytes())
         except FileNotFoundError:
             current = {}
         if not isinstance(current, dict):

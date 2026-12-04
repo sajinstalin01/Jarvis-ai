@@ -57,7 +57,7 @@ from PyQt6.QtWidgets import (
 
 from command_dashboard import CommandDashboard, label, panel
 from hud_graphics import icon as hud_icon, paint_reactor
-from hud_services import detailed_metrics
+from hud_services import detailed_metrics, optional
 from startup_greeting import local_clock
 from hud_recording import ScreenRecording
 from hud_chat import ChatWorkspace
@@ -80,11 +80,18 @@ APP_ICON = BASE_DIR / "assets" / "jarvis.ico"
 
 
 def _read_full_config() -> dict:
-    """Read api_keys.json config dict. Returns {} on any error."""
+    """Read the API settings and ignore invalid values used by the identity UI."""
     try:
-        return json.loads(API_FILE.read_text(encoding="utf-8"))
-    except Exception:
+        data = json.loads(API_FILE.read_bytes())
+    except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    for key in ("assistant_name", "user_name", "ui_color", "voice_name"):
+        if key in data:
+            value = data[key]
+            data[key] = value.strip() if isinstance(value, str) else ""
+    return data
 
 
 # Single source of truth for the release name — the window title, the header
@@ -260,7 +267,7 @@ class _SysMetrics:
         self.gpu  = -1.0  
         self.tmp  = -1.0  
         self._lock = threading.Lock()
-        self._last_net = psutil.net_io_counters()
+        self._last_net = optional(psutil.net_io_counters)
         self._last_net_t = time.monotonic()
         self._last_disk_sample = None
         self._extra = {}
@@ -4146,9 +4153,13 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(APP_ICON)))
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(_MIN_W, _MIN_H)
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(_DEFAULT_W, screen.width()), min(_DEFAULT_H, screen.height()))
-        self.move(screen.center() - self.rect().center())
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(_DEFAULT_W, _DEFAULT_H)
+        else:
+            geometry = screen.availableGeometry()
+            self.resize(min(_DEFAULT_W, geometry.width()), min(_DEFAULT_H, geometry.height()))
+            self.move(geometry.center() - self.rect().center())
 
         self.on_text_command   = None
         self._command_sig.connect(self._dispatch_text_command, Qt.ConnectionType.QueuedConnection)
@@ -6400,6 +6411,8 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
+        from core.api_key_manager import save_api_settings
+
         self._assistant_name = name.strip() or "JARVIS"
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {APP_VERSION}")
@@ -6422,19 +6435,16 @@ class MainWindow(QMainWindow):
         # Voice change → persist and, if it actually changed, rebuild the Live
         # session so the new voice takes effect (it's fixed at connect time).
         voice_changed = False
-        if voice:
-            from memory.config_manager import get_voice, save_voice
-            if voice != get_voice():
-                save_voice(voice)
-                voice_changed = True
-
         try:
-            data = _read_full_config()
-            data["assistant_name"] = self._assistant_name
-            data["user_name"] = user_name.strip()
+            if voice:
+                from memory.config_manager import get_voice, save_voice
+                if voice != get_voice():
+                    save_voice(voice)
+                    voice_changed = True
+            identity = {"assistant_name": self._assistant_name, "user_name": user_name.strip()}
             if ui_color:
-                data["ui_color"] = ui_color.strip().lower()
-            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+                identity["ui_color"] = ui_color.strip().lower()
+            save_api_settings(identity)
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")

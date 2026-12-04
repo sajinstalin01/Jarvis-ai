@@ -9,11 +9,10 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Iterable
 
 try:
     from PyQt6.QtCore import Qt, QUrl
-    from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase
+    from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase, QGuiApplication
     from PyQt6.QtWidgets import (
         QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
         QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
@@ -21,7 +20,7 @@ try:
     QT_AVAILABLE = True
 except ImportError:  # Allow lightweight settings/validation tests on non-GUI runners.
     QT_AVAILABLE = False
-    Qt = QUrl = QDesktopServices = QFont = QFontDatabase = None
+    Qt = QUrl = QDesktopServices = QFont = QFontDatabase = QGuiApplication = None
     QComboBox = QFileDialog = QHBoxLayout = QLabel = QListWidget = None
     QListWidgetItem = QMessageBox = QPushButton = QVBoxLayout = None
     class QDialog:  # type: ignore[no-redef]
@@ -43,9 +42,9 @@ def ensure_custom_font_dir() -> Path:
 
 def _load_settings() -> dict:
     try:
-        value = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        value = json.loads(SETTINGS_FILE.read_bytes())
         return value if isinstance(value, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
 
 
@@ -53,7 +52,7 @@ def get_font_settings() -> dict:
     stored = _load_settings()
     family = str(stored.get("font_family") or _DEFAULT_FAMILY).strip() or _DEFAULT_FAMILY
     try:
-        if not QT_AVAILABLE:
+        if not QT_AVAILABLE or not isinstance(QGuiApplication.instance(), QGuiApplication):
             return {"font_family": family}
         families = set(available_font_families())
         if family not in families:
@@ -113,14 +112,8 @@ def load_custom_fonts() -> list[str]:
     """Load fonts already stored in the user's custom_fonts folder."""
     if not QT_AVAILABLE:
         return []
-    try:
-        folder = ensure_custom_font_dir()
-    except OSError:
-        return []
     loaded: list[str] = []
-    for path in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
-        if not path.is_file() or path.suffix.lower() not in SUPPORTED_FONT_EXTENSIONS:
-            continue
+    for path in custom_font_files():
         try:
             loaded.extend(register_font_file(path))
         except (OSError, ValueError):

@@ -8,6 +8,15 @@ import font_manager
 
 
 class FontManagerTests(unittest.TestCase):
+    def test_unreadable_font_preferences_fall_back_before_qt_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "ui_settings.json"
+            with patch.object(font_manager, "SETTINGS_FILE", settings):
+                settings.write_bytes(b"\xff\x00")
+                self.assertEqual(font_manager.get_font_settings()["font_family"], "Segoe UI")
+                settings.write_bytes('{"font_family": "My Font"}'.encode("utf-16"))
+                self.assertEqual(font_manager._load_settings()["font_family"], "My Font")
+
     def test_font_preference_is_saved_locally_and_other_settings_are_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = Path(tmp) / "config" / "ui_settings.json"
