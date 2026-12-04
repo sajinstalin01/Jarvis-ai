@@ -34,11 +34,18 @@ class StartupRecoveryTests(unittest.TestCase):
         repair.assert_not_called()
 
     def test_main_launches_with_invalid_settings_and_corrupt_database_files(self):
+        self._run_startup_fixture("damaged_files")
+
+    def test_damaged_task_table_keeps_dashboard_open(self):
+        self._run_startup_fixture("damaged_task_table")
+
+    def _run_startup_fixture(self, scenario):
         script = dedent("""
             from contextlib import ExitStack
             from pathlib import Path
             from tempfile import TemporaryDirectory
             from unittest.mock import patch
+            import sys
             from PyQt6.QtCore import QTimer
             from PyQt6.QtWidgets import QApplication
 
@@ -46,6 +53,7 @@ class StartupRecoveryTests(unittest.TestCase):
             import font_manager
             import jarvis
             import ui
+            from features.hub import FeatureHub
             from jarvis_services import JarvisStore
             from memory import config_manager
 
@@ -60,17 +68,32 @@ class StartupRecoveryTests(unittest.TestCase):
                 fonts.write_bytes(bytes([255, 0]))
                 data = root / "jarvis_data"
                 data.mkdir()
-                originals = [data / name for name in ("jarvis.sqlite3", "features.sqlite3", "system_watch.sqlite3")]
-                damage = b"Damaged database fixture"
-                for path in originals:
-                    path.write_bytes(damage)
+                chat_database = data / "jarvis.sqlite3"
+                damaged_task_table = sys.argv[1] == "damaged_task_table"
+                if damaged_task_table:
+                    hub = FeatureHub(root)
+                    hub.task_add("Fixture task")
+                    with hub.db() as connection:
+                        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+                        task_page = connection.execute(
+                            "SELECT rootpage FROM sqlite_master WHERE name='tasks'"
+                        ).fetchone()[0]
+                    with hub.dbpath.open("r+b") as database:
+                        database.seek((task_page - 1) * page_size)
+                        database.write(bytes([0]))
+                    originals = [hub.dbpath]
+                else:
+                    originals = [chat_database, data / "features.sqlite3", data / "system_watch.sqlite3"]
+                    for path in originals:
+                        path.write_bytes(b"Damaged database fixture")
+                original_bytes = {path: path.read_bytes() for path in originals}
 
                 for module, setting, value in (
                     (jarvis, "ROOT", root), (ui, "API_FILE", identity), (config_manager, "FILE", prefs),
                     (font_manager, "SETTINGS_FILE", fonts), (app_permissions, "DEFAULT_PERMISSION_FILE", root / "permissions.json"),
                 ):
                     stack.enter_context(patch.object(module, setting, value))
-                stack.enter_context(patch.object(jarvis, "JarvisStore", lambda path=originals[0]: JarvisStore(path)))
+                stack.enter_context(patch.object(jarvis, "JarvisStore", lambda path=chat_database: JarvisStore(path)))
                 stack.enter_context(patch.object(jarvis.JarvisBridge, "_refresh_private_vpn"))
                 stack.enter_context(patch("voice_control.pyttsx3", None))
                 stack.enter_context(patch("command_dashboard.CommandDashboard.scan_dock"))
@@ -92,12 +115,18 @@ class StartupRecoveryTests(unittest.TestCase):
                         try:
                             assert self.ui._win.isVisible()
                             assert self.ui._win._assistant_name == "JARVIS"
-                            assert self._session_storage is not None
-                            self.store.remember("temporary note")
+                            if damaged_task_table:
+                                dashboard = self.ui._win._dashboard
+                                dashboard.refresh()
+                                assert "Task list unavailable" in dashboard._task_lines[0].text()
+                                assert self._session_storage is None
+                            else:
+                                assert self._session_storage is not None
+                                assert self._feature_hub.dashboard_tasks() == []
+                            self.store.remember("fixture note")
                             assert self.store.memory_count() == 1
-                            assert self._feature_hub.dashboard_tasks() == []
                             assert self._feature_hub.system_watch is self.system_watch
-                            assert all(path.read_bytes() == damage for path in originals)
+                            assert all(path.read_bytes() == content for path, content in original_bytes.items())
                             from settings_hub import EngineSettingsDialog
                             dialog = EngineSettingsDialog(self.ui._win)
                             dialog.close()
@@ -117,7 +146,7 @@ class StartupRecoveryTests(unittest.TestCase):
         environment = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "JARVIS_DISABLE_PYQT6_AUTO_REPAIR": "1"}
         if os.name == "nt":
             environment.setdefault("QT_QPA_FONTDIR", str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"))
-        result = subprocess.run([sys.executable, "-X", "faulthandler", "-c", script],
+        result = subprocess.run([sys.executable, "-X", "faulthandler", "-c", script, scenario],
                                 cwd=Path(__file__).resolve().parents[1], env=environment, timeout=35,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

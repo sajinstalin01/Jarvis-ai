@@ -1,7 +1,7 @@
 """Layout and interaction for the JARVIS command dashboard."""
 from datetime import datetime
 from hashlib import sha256
-from sqlite3 import OperationalError
+from sqlite3 import DatabaseError, OperationalError
 from threading import Thread
 from time import monotonic
 from pathlib import Path
@@ -864,12 +864,16 @@ class CommandDashboard(QWidget):
         self.refresh_weather()
         self.refresh_voice()
         task_provider = getattr(self.window_owner, "dashboard_tasks", None)
+        empty_notice = "No open tasks"
         try:
             tasks = task_provider() if task_provider else []
         except OperationalError:
             return  # Retain the last task list while a background writer holds the database.
+        except DatabaseError:
+            tasks = []
+            empty_notice = "Task list unavailable · database could not be read"
         for index, line in enumerate(self._task_lines):
-            value = f"○  {tasks[index][:72]}" if index < len(tasks) else ("No open tasks" if index == 0 else "")
+            value = f"○  {tasks[index][:72]}" if index < len(tasks) else (empty_notice if index == 0 else "")
             line.setText(value)
             line.setVisible(bool(value))
 
