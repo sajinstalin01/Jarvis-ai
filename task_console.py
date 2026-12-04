@@ -8,7 +8,7 @@ import tempfile
 from time import monotonic
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout
 
 _CONSOLE_VIEWER = """
 from pathlib import Path
@@ -51,6 +51,9 @@ class TaskConsole(QDialog):
         self._external = QPushButton("Open result in Windows console")
         self._external.clicked.connect(self._export)
         self._external.setEnabled(False)
+        self.auto_show = QCheckBox("Show automatically for new tasks")
+        hide = QPushButton("Hide")
+        hide.clicked.connect(self.hide)
         self._list.currentItemChanged.connect(self._show_receipt)
         columns = QHBoxLayout()
         columns.addWidget(self._list, 2)
@@ -58,7 +61,17 @@ class TaskConsole(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(columns, 1)
         layout.addWidget(self._status)
-        layout.addWidget(self._external, alignment=Qt.AlignmentFlag.AlignRight)
+        actions = QHBoxLayout()
+        actions.addWidget(self.auto_show)
+        actions.addStretch()
+        actions.addWidget(self._external)
+        actions.addWidget(hide)
+        layout.addLayout(actions)
+
+    def set_auto_show(self, enabled):
+        previous = self.auto_show.blockSignals(True)
+        self.auto_show.setChecked(enabled)
+        self.auto_show.blockSignals(previous)
 
     def record(self, key, title, state, detail, *, show=False, external=False):
         receipt = self._entries.get(key)

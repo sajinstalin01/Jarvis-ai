@@ -64,6 +64,21 @@ PERMISSION_INFO = {
         "description": "Allow confirmed Windows shutdown, restart, sleep and logout requests.",
         "default": True,
     },
+    "process_control": {
+        "label": "Manage Windows processes",
+        "description": "End, suspend, or resume a selected Windows process after confirmation.",
+        "default": False,
+    },
+    "hardware_control": {
+        "label": "Enable or disable Windows hardware",
+        "description": "Change one selected Plug and Play device after confirmation and Windows approval.",
+        "default": False,
+    },
+    "system_clock": {
+        "label": "Set the Windows system clock",
+        "description": "Change the local date and time after confirmation and Windows approval.",
+        "default": False,
+    },
 }
 
 PERMISSION_ALIASES = {
@@ -92,6 +107,7 @@ PERMISSION_ALIASES = {
     "window": "window_control", "windows": "window_control", "window control": "window_control",
     "system settings": "system_settings", "volume": "system_settings",
     "power": "system_power", "system power": "system_power",
+    "processes": "process_control", "hardware": "hardware_control", "clock": "system_clock",
 }
 
 

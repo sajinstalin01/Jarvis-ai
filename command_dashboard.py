@@ -693,12 +693,17 @@ class CommandDashboard(QWidget):
                 ("Listen once", "mic", self._capture), ("Audio devices", "settings", win._open_audio_devices),
                 ("Engine & voice", "pulse", win._open_providers), ("Always-on mic settings", "mic", win._open_desktop_preferences),
                 ("Wake word controls", "mic", lambda: self._show_controls()),
+                ("Pause speech", "pause", lambda: self.command("pause speech", show_chat=False)),
+                ("Resume speech", "play", lambda: self.command("resume speech", show_chat=False)),
                 ("Desktop preferences", "settings", win._open_desktop_preferences),
             ),
             "pc": (
                 ("Volume", "pulse", lambda: self._adjust("volume")),
                 ("Brightness", "settings", lambda: self._adjust("brightness")),
-                ("Mouse or keyboard", "pc", lambda: self._ask("PC input", "Example: mouse move 800 400", "pc ")),
+                ("Mouse and keyboard", "pc", lambda: self.command("pc tools input", show_chat=False)),
+                ("Task Manager", "pc", lambda: self.command("pc tools processes", show_chat=False)),
+                ("Hardware devices", "settings", lambda: self.command("pc tools hardware", show_chat=False)),
+                ("Date and time", "settings", lambda: self.command("pc tools clock", show_chat=False)),
                 ("Power controls", "power", self.open_actions),
                 ("System status", "pc", lambda: self.command("pc status")),
                 ("List windows", "pc", lambda: self.command("pc windows")),
@@ -716,6 +721,7 @@ class CommandDashboard(QWidget):
             "tools": (
                 ("Open app", "grid", self._open_app), ("Open website", "globe", self._open_website),
                 ("Remote companion", "remote", win._open_remote), ("Screenshot", "shot", lambda: self.command("pc screenshot")),
+                ("Internet speed", "globe", lambda: self.command("pc tools network", show_chat=False)),
                 ("Plugins", "grid", win._open_plugin_manager), ("Plugin settings", "settings", win._open_plugin_settings),
             ),
             "files": (
@@ -726,6 +732,7 @@ class CommandDashboard(QWidget):
             ),
             "automation": (
                 ("Task Console", "pc", win._open_task_console),
+                ("Toggle Task Console popups", "pc", lambda: self.command("toggle task console", show_chat=False)),
                 ("Workflows", "flow", lambda: self.command("workflows")),
                 ("Workflow schedules", "flow", lambda: self.command("workflow studio schedules")),
                 ("Create workflow", "flow", lambda: self._ask("Create workflow", "Name: step one; step two", "workflow studio add ")),

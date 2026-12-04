@@ -252,7 +252,7 @@ class AppControlManager:
             if requested.casefold() in {"all", "everything"}:
                 detail = (
                     "Enable all JARVIS-supported app capabilities?\n\n"
-                    "This enables app discovery/launch, literal typing, message drafts, call preparation, mouse/keyboard actions, window management, settings navigation and power requests. Low-risk reversible actions may run without a prompt; risky actions still require confirmation. JARVIS will not silently send messages or override Windows permissions."
+                    "This enables app and input controls, draft preparation, window management, power requests, process management, hardware changes and clock changes. Sensitive actions still require confirmation and Windows approval where required."
                 )
                 if not self._confirm("Grant supported app permissions", detail):
                     return "Permission grant cancelled; existing settings are unchanged."
@@ -261,7 +261,7 @@ class AppControlManager:
 
             key = resolve_permission(requested)
             if not key:
-                return "Unknown permission. Use read apps, launch apps, type text, send message, call, desktop input, window control, system settings, system power, or all."
+                return "Unknown permission. Use ‘permissions’ to list the available capabilities."
             info = PERMISSION_INFO[key]
             if self.permissions.has(key):
                 return f"Permission already enabled: {key}. No manual grant is needed; individual actions still require confirmation.\n{info['description']}"
@@ -286,7 +286,7 @@ class AppControlManager:
                 return "All JARVIS app capabilities are now disabled."
             key = resolve_permission(requested)
             if not key:
-                return "Unknown permission. Use read apps, launch apps, type text, send message, call, desktop input, window control, system settings or system power."
+                return "Unknown permission. Use ‘permissions’ to list the available capabilities."
             self.permissions.set(key, False)
             return f"Permission revoked: {key}."
         return None
@@ -480,10 +480,11 @@ class AppControlManager:
                 return message
             return f"Opened {app.title()}. Select the contact and start the call manually; JARVIS did not place a call."
 
-        if p.startswith("type text "):
+        typing_prefix = next((prefix for prefix in ("type text ", "pc keyboard type ") if p.startswith(prefix)), "")
+        if typing_prefix:
             if not self.permissions.has("type_text"):
                 return "Foreground typing permission is disabled. Use 'grant permission type text' first."
-            typed = raw[len("type text "):]
+            typed = raw[len(typing_prefix):]
             valid, validation_message = validate_typing_text(typed)
             if not valid:
                 return validation_message

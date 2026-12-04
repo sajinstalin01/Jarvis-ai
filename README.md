@@ -81,6 +81,12 @@ Clear requests for supported actions are handled locally. For some less direct a
 - `open whatsapp` or `launch whatsapp` (opens the search and draft panel and starts WhatsApp Desktop or WhatsApp Web)
 - `launch chrome search git` or `open chrome search git` (launches Chrome and searches Google)
 
+## Windows Controls
+
+Open **PC Control** for mouse, keyboard, running processes, hardware, and the local system clock. Use **Tools → Internet speed** for a download and upload estimate. **Automation → Task Console** keeps task results available and lets you turn popups off.
+
+With the always-on mic or wake listening active, say “Jarvis, pause speech,” “Jarvis, resume speech,” or “Jarvis, stop.” Use **Ctrl+Alt+F8** to stop or **Ctrl+Alt+F9** to pause and resume from another Windows app when the shortcuts are available. [Windows controls and permissions guide](docs/NEXT_GENERATION.md#control-windows)
+
 ## App discovery and interaction permissions
 
 JARVIS has a local permission manager for supported desktop actions. Run `permissions` to view current settings. PC-control capabilities are enabled automatically for fresh installs and migrated permission files. Windows/UAC administrator access cannot be silently granted by JARVIS. PC-control capabilities are enabled by default and stored locally in `config/app_permissions.json` (excluded from Git). Text typing, message drafts and call preparation remain opt-in.

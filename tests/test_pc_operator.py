@@ -25,6 +25,12 @@ class PCOperatorNaturalLanguageTests(unittest.TestCase):
         self.operator.scroll = lambda amount: seen.append(amount) or "scroll-ok"
         self.operator.dispatch("scroll down 4")
         self.assertEqual(seen, [-4])
+
+    def test_middle_click_and_horizontal_wheel(self):
+        self.operator.mouse = lambda action, x, y: (action, x, y)
+        self.operator.scroll = lambda amount, horizontal=False: (amount, horizontal)
+        self.assertEqual(self.operator.dispatch("middle click at -180, 25"), ("middle click", -180, 25))
+        self.assertEqual(self.operator.dispatch("scroll left 3"), (-3, True))
     def test_volume_and_brightness_aliases(self):
         seen = []
         self.operator.volume_set = lambda value: seen.append(("volume", value)) or "ok"

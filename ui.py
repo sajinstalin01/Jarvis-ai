@@ -6527,16 +6527,37 @@ class MainWindow(QMainWindow):
         if self._task_console is None:
             from task_console import TaskConsole
             self._task_console = TaskConsole(self)
+            self._task_console.auto_show.toggled.connect(self._set_task_console_auto)
         return self._task_console
 
     def _display_task_event(self, key, name, state, detail):
         self._dashboard.task_event(key, name, state, detail)
         preferences = self._dashboard.preferences
-        self._get_task_console().record(key, name, state, detail, show=preferences.task_console and self.isVisible(),
-                                       external=preferences.task_console_external)
+        console = self._get_task_console()
+        console.set_auto_show(preferences.task_console)
+        console.record(key, name, state, detail, show=preferences.task_console and self.isVisible(),
+                       external=preferences.task_console and preferences.task_console_external)
+
+    def _set_task_console_auto(self, enabled):
+        from dataclasses import replace
+
+        existing = self._dashboard.preferences
+        updated = replace(existing, task_console=bool(enabled))
+        console = self._get_task_console()
+        try:
+            updated.save()
+        except OSError:
+            console.set_auto_show(existing.task_console)
+            return "Could not save the Task Console setting."
+        self._dashboard.preferences = updated
+        console.set_auto_show(enabled)
+        if not enabled:
+            console.hide()
+        return f"Automatic Task Console display is {'on' if enabled else 'off'}."
 
     def _open_task_console(self):
         console = self._get_task_console()
+        console.set_auto_show(self._dashboard.preferences.task_console)
         console.show()
         console.raise_()
 

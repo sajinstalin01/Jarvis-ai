@@ -32,6 +32,8 @@ class PCOperator:
   if m: s=f"pc mouse double click {m.group(1)} {m.group(2)}"; p=s.casefold()
   m=re.fullmatch(r"right click (?:at )?(-?\d+)\s*[, ]\s*(-?\d+)",p,re.I)
   if m: s=f"pc mouse right click {m.group(1)} {m.group(2)}"; p=s.casefold()
+  m=re.fullmatch(r"middle click (?:at )?(-?\d+)\s*[, ]\s*(-?\d+)",p,re.I)
+  if m: s=f"pc mouse middle click {m.group(1)} {m.group(2)}"; p=s.casefold()
   m=re.fullmatch(r"(?:move|put) (?:the )?mouse to (-?\d+)\s*[, ]\s*(-?\d+)",p,re.I)
   if m: s=f"pc mouse move {m.group(1)} {m.group(2)}"; p=s.casefold()
   m=re.fullmatch(r"scroll (up|down)(?: (\d+))?",p,re.I)
@@ -54,10 +56,25 @@ class PCOperator:
   if m:return self.window_monitor(m.group(1).strip(),int(m.group(2)))
   m=re.fullmatch(r"pc window (minimize|maximize|restore|close|focus|switch) (.+)",s,re.I)
   if m:return self.window_action("focus" if m.group(1).casefold()=="switch" else m.group(1).casefold(),m.group(2).strip())
-  m=re.fullmatch(r"pc mouse (click|double click|right click|move) (-?\d+) (-?\d+)",s,re.I)
-  if m:return self.mouse(m.group(1).casefold(),int(m.group(2)),int(m.group(3)))
+  if p in {"pc mouse position", "where is my mouse", "cursor position"}:
+   try:
+    if not self.permissions.has("desktop_input"):return "Enable desktop input in JARVIS permissions."
+    x,y=self.gui().position()
+    return f"Mouse position · X {x}, Y {y}."
+   except Exception as e:return "Mouse position unavailable: "+str(e)
+  m=re.fullmatch(r"(?:pc mouse )?(click|left click|double click|right click|middle click)(?: here)?",p,re.I)
+  if m:
+   try:
+    if not self.permissions.has("desktop_input"):return "Enable desktop input in JARVIS permissions."
+    x,y=self.gui().position()
+    return self.mouse(m[1].replace("left click","click"),x,y)
+   except Exception as e:return "Mouse action unavailable: "+str(e)
+  m=re.fullmatch(r"pc mouse (click|left click|double click|right click|middle click|move) (-?\d+) (-?\d+)",s,re.I)
+  if m:return self.mouse(m.group(1).casefold().replace("left click","click"),int(m.group(2)),int(m.group(3)))
   m=re.fullmatch(r"pc mouse scroll (-?\d+)",s,re.I)
   if m:return self.scroll(int(m.group(1)))
+  m=re.fullmatch(r"(?:pc mouse )?scroll (left|right)(?: (\d+))?",p,re.I)
+  if m:return self.scroll(int(m[2] or 3)*(1 if m[1]=="right" else -1),horizontal=True)
   m=re.fullmatch(r"pc mouse drag (-?\d+) (-?\d+) (-?\d+) (-?\d+)",s,re.I)
   if m:return self.drag(*(int(m.group(i)) for i in range(1,5)))
   m=re.fullmatch(r"pc keyboard type (.+)",s,re.I|re.S)
@@ -148,31 +165,44 @@ class PCOperator:
   import pyautogui
   pyautogui.FAILSAFE=True;pyautogui.PAUSE=.05
   return pyautogui
+ def _screen_contains(self,g,x,y):
+  if platform.system()=="Windows":
+   from core.windows_tools import desktop_bounds
+   left,top,width,height=desktop_bounds()
+   return left<=x<left+width and top<=y<top+height
+  width,height=g.size()
+  return 0<=x<width and 0<=y<height
  def mouse(self,a,x,y):
   try:
    if not self.permissions.has("desktop_input"):return "Permission disabled. Use 'grant permission desktop input' first."
    ok,msg=self.approve("desktop_input","Mouse action",f"{a} at ({x},{y})?",confirmation_required=(a!="move"))
    if not ok:return msg
-   g=self.gui();w,h=g.size()
-   if not(0<=x<w and 0<=y<h):return "Coordinates must be inside the reported screen (%dx%d)."%(w,h)
-   {"click":lambda:g.click(x,y),"double click":lambda:g.doubleClick(x,y),"right click":lambda:g.rightClick(x,y),"move":lambda:g.moveTo(x,y,duration=.15)}[a]()
+   g=self.gui()
+   if not self._screen_contains(g,x,y):return "Coordinates must be inside the virtual desktop."
+   {"click":lambda:g.click(x,y),"double click":lambda:g.doubleClick(x,y),"right click":lambda:g.rightClick(x,y),
+    "middle click":lambda:g.middleClick(x,y),"move":lambda:g.moveTo(x,y,duration=.15)}[a]()
    return "Mouse "+a+" action sent."
   except Exception as e:return "Mouse action failed safely: "+str(e)
- def scroll(self,n):
+ def scroll(self,n,horizontal=False):
   if n==0 or abs(n)>20:return "Scroll amount must be 1–20 units in either direction."
   try:
    if not self.permissions.has("desktop_input"):return "Permission disabled. Use 'grant permission desktop input' first."
    ok,msg=self.approve("desktop_input","Scroll",f"Scroll {n} units in foreground window?",confirmation_required=False)
    if not ok:return msg
-   g=self.gui();g.scroll(n);return "Scroll action sent."
+   if platform.system()=="Windows":
+    from core.windows_tools import scroll_wheel
+    scroll_wheel(n,horizontal)
+   elif horizontal:self.gui().hscroll(n)
+   else:self.gui().scroll(n)
+   return "Scroll action sent."
   except Exception as e:return "Scroll failed safely: "+str(e)
  def drag(self,x1,y1,x2,y2):
   try:
    if not self.permissions.has("desktop_input"):return "Permission disabled. Use 'grant permission desktop input' first."
    ok,msg=self.approve("desktop_input","Mouse drag",f"Drag from ({x1},{y1}) to ({x2},{y2})?")
    if not ok:return msg
-   g=self.gui();w,h=g.size()
-   if not all(0<=x<w and 0<=y<h for x,y in ((x1,y1),(x2,y2))):return "Drag coordinates are outside screen."
+   g=self.gui()
+   if not all(self._screen_contains(g,x,y) for x,y in ((x1,y1),(x2,y2))):return "Drag coordinates are outside the virtual desktop."
    g.moveTo(x1,y1);g.dragTo(x2,y2,duration=.4);return "Drag action sent."
   except Exception as e:return "Drag failed safely: "+str(e)
  def type_text(self,text):

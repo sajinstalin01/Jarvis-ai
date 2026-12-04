@@ -145,6 +145,7 @@ class VoiceController:
         self._wake_seconds = 0
         self._wake_until = 0.0
         self._voice_chat = False
+        self._voice_interrupt = False
         self._muted = False
         self._speaking = False
         self._speech_paused = False
@@ -168,7 +169,9 @@ class VoiceController:
         with self._state:
             if self._closed.is_set() or self._muted:
                 return
-            if self._capturing_command or self._pending_command or self._review_pending:
+            if self._capturing_command == "interrupt":
+                self._cancel_capture.set()
+            elif self._capturing_command or self._pending_command or self._review_pending:
                 self._status("Finish the current voice command first.")
                 return
             self._pending_command = "manual"
@@ -220,6 +223,13 @@ class VoiceController:
     def voice_chat_enabled(self) -> bool:
         with self._state:
             return self._voice_chat
+
+    def set_voice_interrupt(self, enabled):
+        with self._state:
+            self._voice_interrupt = bool(enabled)
+            if not enabled and self._capturing_command == "interrupt":
+                self._cancel_capture.set()
+            self._state.notify_all()
 
     def set_wake_conversation(self, seconds):
         try:
@@ -325,6 +335,13 @@ class VoiceController:
         return not (self._closed.is_set() or self._muted or self._speaking or pending_review
                     or self._testing_microphone)
 
+    def _can_interrupt(self) -> bool:
+        return (
+            self._voice_interrupt and (self._speaking or self._speech_paused)
+            and (self._voice_chat or (self._wake_enabled and not self._wake_paused))
+            and self._pending_command is None and not (self._closed.is_set() or self._muted or self._testing_microphone)
+        )
+
     def _frame(self, channel, pcm, rate, channels):
         if self._on_frame:
             try:
@@ -342,14 +359,18 @@ class VoiceController:
         wake_model = None
         while True:
             with self._state:
-                self._state.wait_for(lambda: self._closed.is_set() or (
+                self._state.wait_for(lambda: self._closed.is_set() or self._can_interrupt() or (
                     self._can_listen() and (self._pending_command is not None or self._voice_chat
                                              or self._wake_until > time.monotonic() or self._can_wake())
                 ))
                 if self._closed.is_set():
                     return
                 followup = self._wake_until > time.monotonic()
-                command = self._pending_command or ("chat" if self._voice_chat else "followup" if followup else None)
+                command = self._pending_command
+                if not command:
+                    command = "interrupt" if self._can_interrupt() else (
+                        "chat" if self._voice_chat else "followup" if followup else None
+                    )
                 self._pending_command = None
                 self._capturing_command = command
                 self._cancel_capture.clear()
@@ -359,7 +380,9 @@ class VoiceController:
                 finally:
                     with self._state:
                         self._capturing_command = None
-                        retrying = command == "chat" and self._capture_retry and self._voice_chat and not self._closed.is_set()
+                        retrying = (command == "chat" and self._capture_retry and self._voice_chat
+                                    or command == "interrupt" and self._capture_retry and self._can_interrupt())
+                        retrying = retrying and not self._closed.is_set()
                         self._activity("input", "RECONNECTING" if retrying else "READY")
                         if retrying:
                             self._state.wait(timeout=self._capture_retry)
@@ -439,6 +462,11 @@ class VoiceController:
             recognizer.pause_threshold = 0.7
             recognizer.non_speaking_duration = 0.4
             recognizer.operation_timeout = 15
+            if mode == "interrupt":
+                recognizer.pause_threshold = 0.35
+                recognizer.non_speaking_duration = 0.2
+                recognizer.phrase_threshold = 0.15
+                recognizer.operation_timeout = 5
             if self._cancel_capture.is_set():
                 return
             with microphone as source:
@@ -459,9 +487,9 @@ class VoiceController:
                         self._status("Hey Jarvis detected. Say your command now.")
                     elif mode == "confirmation":
                         self._status("Say ‘confirm command’ or ‘cancel command’.")
-                    timeout = (20 if mode == "chat" else max(.25, self._wake_until - time.monotonic())
+                    timeout = (2 if mode == "interrupt" else 20 if mode == "chat" else max(.25, self._wake_until - time.monotonic())
                                if mode == "followup" else 8)
-                    audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=15)
+                    audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=3.5 if mode == "interrupt" else 15)
                     if mode in {"manual", "chat"}:
                         self._calibration = (revision, recognizer.energy_threshold)
                 finally:
@@ -477,7 +505,8 @@ class VoiceController:
             provider, settings = selected_provider("stt")
             provider = provider or os.getenv("JARVIS_STT_PROVIDER", "google").strip().lower()
             if provider in {"whisper", "offline"}:
-                self._status("Transcribing locally with Whisper…")
+                if mode != "interrupt":
+                    self._status("Transcribing locally with Whisper…")
                 try:
                     import numpy as np
                     from core.stt import WhisperSTT
@@ -491,12 +520,20 @@ class VoiceController:
                 except ImportError as exc:
                     raise RuntimeError("Offline voice needs faster-whisper. Install it and set JARVIS_STT_PROVIDER=whisper.") from exc
             else:
-                self._status("Recognizing speech…")
+                if mode != "interrupt":
+                    self._status("Recognizing speech…")
                 language = str(get_state().get("stt_language") or "en-US")
                 text = recognizer.recognize_google(audio, language=language)
             self._capture_retry = 0
             with self._state:
                 if self._cancel_capture.is_set():
+                    return
+                if mode == "interrupt":
+                    from core.command_control import playback_control
+
+                    action = playback_control(text)
+                    if action and self._can_interrupt():
+                        self.on_result(action)
                     return
                 if text and text.strip():
                     if mode == "confirmation":
@@ -513,6 +550,10 @@ class VoiceController:
         except _CaptureCancelled:
             return
         except Exception as exc:
+            if mode == "interrupt":
+                quiet = (getattr(sr, "WaitTimeoutError", TimeoutError), getattr(sr, "UnknownValueError", ValueError))
+                self._capture_retry = 0 if isinstance(exc, quiet) else 2
+                return
             if mode == "followup":
                 with self._state:
                     self._wake_until = 0
@@ -540,7 +581,10 @@ class VoiceController:
         with self._state:
             if message and not (self._closed.is_set() or self._muted):
                 self._speaking = not self._speech_paused
+                if self._speaking and self._capturing_command in {"chat", "followup"}:
+                    self._cancel_capture.set()
                 self._tts_queue.put_nowait((message[:3000], self._speech_generation, selection))
+                self._state.notify_all()
 
     def startup_chime(self):
         try:

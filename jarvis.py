@@ -203,6 +203,7 @@ class JarvisBridge:
         from features.hub import FeatureHub
         self._feature_hub = FeatureHub(ROOT, bridge=self)
         self.app_control = AppControlManager(ui)
+        self._windows_tools = None
         self.ui._win.installed_app_names = self.app_control.installed_app_names
         self.ui._win.running_apps = self.app_control.running_apps
         self.ui._win.app_window_action = self.app_control.app_window_action
@@ -316,6 +317,14 @@ class JarvisBridge:
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.activated.connect(callback)
             self._control_shortcuts.append(shortcut)
+        self._global_control_hotkeys = None
+        if os.name == "nt" and QApplication.instance() is not None:
+            from core.windows_hotkeys import WindowsControlHotkeys
+            self._global_control_hotkeys = WindowsControlHotkeys(
+                QApplication.instance(), lambda: self._apply_command_control("stop"), self.toggle_pause,
+            )
+            if len(self._global_control_hotkeys.callbacks) < 2:
+                self.ui.write_log("SYS: A Windows-wide control shortcut is unavailable. Use F8 or F9 in JARVIS.")
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
         self.ui.write_log("SYS: PyQt6 HUD connected to Groq/Gemini, local memory, app launcher and PC controls.")
@@ -393,6 +402,7 @@ class JarvisBridge:
     def _apply_desktop_preferences(self):
         settings = get_preferences()
         self._voice.set_voice_chat(bool(settings.get("always_listen")))
+        self._voice.set_voice_interrupt(bool(settings.get("voice_interrupt", True)))
         self._voice.set_wake_conversation(settings.get("wake_conversation_seconds", 35))
         self.ui._win._refresh_voice_chat_btn()
         self._refresh_private_vpn()
@@ -505,6 +515,8 @@ class JarvisBridge:
             if isinstance(active, QMessageBox):
                 active.reject()
             self.app_control.cancel_pending()
+            if self._windows_tools is not None:
+                self._windows_tools.cancel()
             self._voice.cancel_capture()
             self._voice.stop()
             if self._commands_paused:
@@ -547,6 +559,10 @@ class JarvisBridge:
         self._reminder_stop.set()
         self._ai_cancel.set()
         try:
+            if self._global_control_hotkeys is not None:
+                self._global_control_hotkeys.close()
+            if self._windows_tools is not None:
+                self._windows_tools.cancel()
             self._watch_timer.stop()
             if self.tray:
                 self.tray.hide()
@@ -1086,6 +1102,50 @@ class JarvisBridge:
                 self._voice.finish_review()
             self.ui.set_state("LISTENING")
 
+    def _windows_tools_command(self, body):
+        raw = body.strip()
+        command = raw.casefold().rstrip(" .!?")
+        aliases = {
+            "windows tools": "input", "open windows tools": "input",
+            "task manager": "processes", "open task manager": "processes", "list processes": "processes",
+            "device manager": "hardware", "open device manager": "hardware", "list hardware devices": "hardware",
+            "internet speed": "network", "check internet speed": "network", "check my internet speed": "network",
+            "open on-screen keyboard": "input", "open on screen keyboard": "input", "pc keyboard show": "input",
+        }
+        match = re.fullmatch(r"pc tools(?: (input|processes|hardware|clock|network))?", command)
+        clock = re.fullmatch(r"(?:pc clock set|set (?:the )?(?:windows |system )?clock to)\s+(.+)", raw, re.I)
+        typing = re.fullmatch(r"(?:pc keyboard background|type in background)\s+([^|]+)\|\s*(.+)", raw, re.I)
+        page = (match[1] or "input") if match else aliases.get(command)
+        if clock:
+            page = "clock"
+        if typing:
+            page = "input"
+        if page is None:
+            return None
+        if self._windows_tools is None:
+            from windows_tools_dialog import WindowsToolsDialog
+            self._windows_tools = WindowsToolsDialog(self.ui._win, self.app_control, self.pc_operator,
+                                                      self._report_started, self.ui.task_event,
+                                                      lambda: self._commands_paused)
+        panel = self._windows_tools
+        panel.open_page(page)
+        if clock:
+            from core.windows_tools import parse_clock
+            try:
+                return panel.change_clock(parse_clock(clock[1]))
+            except ValueError as error:
+                return panel._status(str(error))
+        if typing:
+            title, _, field = typing[1].partition("::")
+            return panel.type_background(title.strip().strip('"'), field, typing[2])
+        if match:
+            return f"Opened Windows Tools · {page.title()}."
+        if page == "network":
+            return panel.test_network()
+        if page == "input" and "keyboard" in command:
+            return panel.open_keyboard()
+        return f"Opened Windows Tools · {page.title()}."
+
     def handle_command(self, text, *, voice_turn=False):
         """Route local actions on the Qt thread; keep network AI calls off it."""
         prompt = str(text or "").strip()
@@ -1097,8 +1157,20 @@ class JarvisBridge:
         if action := control_action(routed or body):
             self._apply_command_control(action)
             return False
+        console_command = (routed or body).casefold().strip(" .!?")
+        if console_command in {"show task console", "task console"}:
+            self.ui._win._open_task_console()
+            return False
+        if console_command in {"toggle task console", "task console on", "task console off", "hide task console"}:
+            enabled = (not self.ui._win._dashboard.preferences.task_console
+                       if console_command == "toggle task console" else console_command == "task console on")
+            self._log_answer(self.ui._win._set_task_console_auto(enabled))
+            return False
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
+            return False
+        if windows_tool := self._windows_tools_command(body):
+            self.ui.write_log("WINDOWS: " + windows_tool)
             return False
         generation = self._command_generation
         command = (routed or body).casefold().rstrip("?.!").strip()
