@@ -52,7 +52,7 @@ from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsOpacityEffect,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
+    QPlainTextEdit, QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
 from command_dashboard import CommandDashboard, label, panel
@@ -4083,6 +4083,18 @@ class RemoteKeyOverlay(QWidget):
         self.deleteLater()
 
 
+class RequestComposer(QPlainTextEdit):
+    submitted = pyqtSignal()
+
+    def keyPressEvent(self, event):
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            event.accept()
+            if not event.isAutoRepeat():
+                self.submitted.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class MainWindow(QMainWindow):
     _command_sig    = pyqtSignal(str)  # marshals callbacks onto Qt GUI thread
     _log_sig        = pyqtSignal(str)
@@ -5365,26 +5377,27 @@ class MainWindow(QMainWindow):
 
     def _build_input_row(self) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(5)
-        self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
-        self._input.setAccessibleName("Command or question")
+        self._input = RequestComposer()
+        self._input.setPlaceholderText("Ask JARVIS or tell it what to do…")
+        self._input.setAccessibleName("Message JARVIS")
+        self._input.setToolTip("Enter to send · Shift+Enter for a new line")
+        self._input.setTabChangesFocus(True)
         self._input.setFont(QFont("Segoe UI", 10))
-        self._input.setFixedHeight(34)
+        self._input.setFixedHeight(52)
         self._input.setStyleSheet(f"""
-            QLineEdit {{
+            QPlainTextEdit {{
                 background: #000d14; color: {C.WHITE};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 3px 7px;
+                border: 1px solid {C.BORDER}; border-radius: 5px; padding: 4px 7px;
             }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
+            QPlainTextEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
-        self._input.returnPressed.connect(self._send)
-        row.addWidget(self._input)
+        self._input.submitted.connect(self._send)
+        row.addWidget(self._input, 1)
 
-        send = QPushButton("▸")
-        send.setFixedSize(34, 34)
-        send.setAccessibleName("Send command")
-        send.setToolTip("Send command · Enter")
-        send.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        send = QPushButton("Send")
+        send.setMinimumSize(62, 34)
+        send.setToolTip("Send message · Enter")
+        send.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setStyleSheet(f"""
             QPushButton {{
@@ -6638,7 +6651,7 @@ class MainWindow(QMainWindow):
         self._mute_btn.setIcon(hud_icon("mic", "#ff6079" if self._muted else "#9ae4fa"))
 
     def _send(self):
-        txt = self._input.text().strip()
+        txt = self._input.toPlainText().strip()
         if not txt:
             return
         self._input.clear()

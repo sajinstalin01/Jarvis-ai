@@ -142,6 +142,7 @@ def generate_response(
     cancelled=lambda: False,
     address="",
     style="",
+    system_instruction=None,
 ) -> tuple[str, str]:
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
     from core.api_key_manager import classify_api_error, get_api_keys
@@ -176,7 +177,7 @@ def generate_response(
         personalization += f"\nPreferred form of address: {address[:70]}."
     if style:
         personalization += f"\nPreferred delivery style: {style[:70]}."
-    system_message = SYSTEM_PROMPT + personalization + memory_note
+    system_message = system_instruction if system_instruction is not None else SYSTEM_PROMPT + personalization + memory_note
 
     def gemini_answer(key):
         from google import genai

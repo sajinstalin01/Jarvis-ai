@@ -6,7 +6,7 @@ The [Holographic HUD guide](docs/HOLOGRAPHIC_HUD.md) covers Windows setup, theme
 
 ## Features
 - Redesigned professional dark HUD: deep navy panels, restrained teal/blue accents, refined typography, consistent borders, a cleaner dashboard, animated reactor, loading splash, live clock/date, system telemetry, quick links and clear-chat button.
-- The command dashboard brings live CPU, memory, GPU, and disk readings, API setup status, and open tasks into the HUD. Its reactor shows listening, thinking, playback, pause, and mute states. Click the center microphone to capture a command, or use the command field in the bottom dock. The dock also gives you pause, stop, mute, and fullscreen controls.
+- The command dashboard brings live CPU, memory, GPU, and disk readings, API setup status, and open tasks into the HUD. Its reactor shows listening, thinking, playback, pause, and mute states. Click the microphone or use the message box to ask a question or request an action. The dock also gives you pause, stop, mute, and fullscreen controls.
 - **Font collection:** open **Appearance → Font collection…** to preview and select an interface font, import personal `.ttf`, `.otf`, or `.ttc` files, remove custom font files, and save your choice. Imported fonts are stored locally in `custom_fonts/`; `config/ui_settings.json` stores the selected font family. Custom font binaries and personal settings are excluded from Git.
 - **Improved open commands:** `open <app name>` tries the safe app launcher, exact/unique Start Menu shortcuts, and Windows' registered Apps list (`Get-StartApps`) for Microsoft Store apps. Store applications are started by their AppUserModel ID through `explorer.exe shell:AppsFolder\\<AppID>`, including Microsoft Store installs of WhatsApp Desktop and Telegram Desktop. If an alias is not installed, JARVIS reports a failure instead of claiming `cmd start` succeeded. Examples: `open whatsapp`, `open telegram`, `open chrome`, `open android studio`, `open notepad`, `open word`, `open photoshop`, `open gmail`, and `open google.com`. Named site searches work with `open google search <query>`, `open youtube search <query>`, and `open github search <query>`.
 - Animated HUD with a rotating/pulsing reactor, refined high-contrast panels, loading splash and live telemetry.
@@ -50,7 +50,14 @@ python jarvis.py
 ```
 Linux/macOS: `bash run_linux_mac.sh`.
 
-## Commands
+## Ask JARVIS in plain language
+
+Type in the message box or use the microphone. For example, try “Could you open Visual Studio Code?”, “Is Chrome already open?”, “Bring Notepad to the front”, or “Close the Calculator app”. **Enter** sends a typed request. **Shift+Enter** adds a line.
+
+Clear requests for supported actions are handled locally. For some less direct app requests, JARVIS may ask your configured chat provider to interpret the wording and show the suggested action for your approval. Closing an app requires confirmation and gives the app a chance to prompt you to save. Questions still go to your chat provider.
+
+## Command shortcuts
+
 - `help`, `time`, `date`, `system info`
 - `pc status`, `pc lock`, `pc mute`, `pc screenshot`, `pc shutdown`, `pc restart`
 - `open <app or website>` and `launch <app name>`; `open <site> search <query>`; `search <query>`

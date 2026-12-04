@@ -5,19 +5,67 @@ text or grants new operating-system permissions.
 """
 import re
 
-_PREFIX = re.compile(r"^(?:(?:hey|hello)\s+)?jarvis[,:!]?\s*", re.I)
-_POLITE_START = re.compile(r"^(?:please\s+|could you\s+|can you\s+|would you\s+|kindly\s+)", re.I)
-_POLITE_END = re.compile(r"[,.!? ]+(?:please|for me|sir)[.!? ]*$", re.I)
+_POLITE_START = re.compile(
+    r"^(?:please|could you|can you|would you mind|would you|will you|do me a favor and|kindly|"
+    r"maybe|just|go ahead and|"
+    r"i(?:'d|’d) like you to|i would like you to|i want you to|i need you to)\b[,: ]+",
+    re.I,
+)
+_POLITE_END = re.compile(r"[,.!? ]+(?:please|for me|sir|thanks)[.!? ]*$", re.I)
+_LITERAL_PAYLOAD = re.compile(
+    r"^(?:remember|type text|pc keyboard type|draft message|send message|(?:draft|send) (?:whatsapp|telegram) message|"
+    r"tasks add|save workflow)\s",
+    re.I,
+)
+_APP_ACTIONS = {
+    "close": "close", "quit": "close", "exit": "close", "shut down": "close", "dismiss": "close",
+    "minimize": "minimize", "minimise": "minimize", "maximize": "maximize", "maximise": "maximize",
+    "restore": "restore", "focus": "focus", "switch to": "focus", "go back to": "focus",
+}
+_APP_START = re.compile(r"^(?:open|launch|start|quit|close|exit|switch to|bring|pull up|run the app)\s+", re.I)
+_APP_SEQUENCE = re.compile(
+    r"\b(?:and then|(?:then|and)\s+(?:open|launch|close|quit|start|switch|lock|restart|focus|bring|minimi[sz]e|maximi[sz]e))\b",
+    re.I,
+)
 
 
-def normalize_natural_command(text: str) -> str | None:
-    """Return a supported local command for clear natural-language requests."""
+def is_compound_app_request(text):
+    return bool(_APP_START.match(text) and (_APP_SEQUENCE.search(text) or ";" in text or "\n" in text))
+
+
+def request_body(text, assistant="JARVIS"):
     raw = str(text or "").strip()
+    names = "|".join(re.escape(name) for name in (str(assistant).strip(), "jarvis") if name)
+    prefix = rf"^(?:(?:hey|hello)\s+)?(?:{names})(?=[\s,:!]|$)[\s,:!]*"
+    raw = re.sub(prefix, "", raw, count=1, flags=re.I)
+    while (cleaned := _POLITE_START.sub("", raw, count=1)) != raw:
+        if raw.casefold().startswith("would you mind "):
+            gerunds = {"opening": "open", "closing": "close", "switching": "switch", "bringing": "bring"}
+            word, _, rest = cleaned.partition(" ")
+            if word.casefold() in gerunds:
+                cleaned = f"{gerunds[word.casefold()]} {rest}"
+        raw = cleaned
+    if not _LITERAL_PAYLOAD.match(raw):
+        while (cleaned := _POLITE_END.sub("", raw, count=1)) != raw:
+            raw = cleaned
+    return raw.strip()
+
+
+def app_target(value):
+    """Remove natural-language framing while preserving the app name."""
+    target = re.sub(r"^(?:the\s+)?(?:app(?:lication)?|program)\s+(?:(?:called|named)\s+)?|^the\s+", "",
+                    value.strip(), flags=re.I)
+    target = re.sub(r"\s+(?:app(?:lication)?|program|window)$", "", target, flags=re.I).strip(' "“”')
+    if target and len(target) <= 120 and not any(ch in target for ch in "\r\n;") and not _APP_SEQUENCE.search(target):
+        return target
+    return None
+
+
+def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
+    """Return a supported local command for clear natural-language requests."""
+    raw = request_body(text, assistant)
     if not raw:
         return None
-    raw = _PREFIX.sub("", raw).strip()
-    raw = _POLITE_START.sub("", raw).strip()
-    raw = _POLITE_END.sub("", raw).strip()
     p = raw.casefold().strip(" .!?")
     direct = {
         "what time is it": "time",
@@ -58,6 +106,36 @@ def normalize_natural_command(text: str) -> str | None:
         "show commands": "help",
         "check api status": "api status",
         "check my api keys": "api status",
+        "show me my calendar": "calendar today",
+        "what's on my schedule today": "calendar today",
+        "what's on my schedule tomorrow": "calendar tomorrow",
+        "read my daily briefing": "briefing",
+        "show me the weather": "weather forecast",
+        "what's the weather": "weather forecast",
+        "how is the weather": "weather forecast",
+        "give me the forecast": "weather forecast",
+        "show me the apps i have installed": "apps",
+        "which apps are installed": "apps",
+        "what apps are installed": "apps",
+        "show me what's running": "app running",
+        "which apps are open": "app running",
+        "what apps are open": "app running",
+        "which apps are running": "app running",
+        "what apps are running": "app running",
+        "show running apps": "app running",
+        "list running apps": "app running",
+        "show open apps": "app running",
+        "list open apps": "app running",
+        "show me the apps that are open": "app running",
+        "show me open apps": "app running",
+        "show apps that are running": "app running",
+        "stop what you're doing": "stop",
+        "stop what you’re doing": "stop",
+        "cancel that": "stop",
+        "keep going": "resume",
+        "start remote server": "remote server start",
+        "stop remote server": "remote server stop",
+        "open remote access": "remote server start",
     }
     if p in direct:
         return direct[p]
@@ -74,25 +152,47 @@ def normalize_natural_command(text: str) -> str | None:
     })
     if p in direct:
         return direct[p]
-    match = re.fullmatch(r"(?:set|change) volume(?: to)? (\d{1,3})(?: percent|%)?", raw, re.I)
+    sentence = raw.rstrip(" .!?")
+    match = re.fullmatch(r"(shut down|restart|reboot|lock|sleep) (?:my |the )?(?:pc|computer|system)", sentence, re.I)
+    if match:
+        power = {"shut down": "shutdown", "reboot": "restart"}.get(match.group(1).casefold(), match.group(1).casefold())
+        return f"pc power {power}"
+    match = re.fullmatch(r"(?:set|change|turn) (?:the |my )?volume(?: to)? (\d{1,3})(?: percent|%)?", sentence, re.I)
     if match and int(match.group(1)) <= 100:
         return "pc volume set " + match.group(1)
-    match = re.fullmatch(r"(?:set|change) brightness(?: to)? (\d{1,3})(?: percent|%)?", raw, re.I)
+    match = re.fullmatch(r"(?:set|change) (?:the |my )?brightness(?: to)? (\d{1,3})(?: percent|%)?", sentence, re.I)
     if match and int(match.group(1)) <= 100:
         return "pc brightness set " + match.group(1)
-    match = re.fullmatch(r"(?:switch|set) power plan to (balanced|high performance|power saver)", raw, re.I)
+    match = re.fullmatch(r"(?:switch|set) power plan to (balanced|high performance|power saver)", sentence, re.I)
     if match:
         return "pc power plan " + match.group(1).casefold()
-    match = re.fullmatch(r"(minimize|maximize|restore|focus|close) (?:window )?(.+)", raw, re.I)
+    match = re.fullmatch(r"(?:is|do i have|check (?:if|whether))\s+(.+?)\s+(?:already\s+)?(?:open|running)", sentence, re.I)
     if match:
-        return "pc window " + match.group(1).casefold() + " " + match.group(2).strip()
-    match = re.fullmatch(r"(?:open|launch|start)\s+(.+)", raw, re.I)
+        target = app_target(match.group(1))
+        return f"app status {target}" if target else None
+    # Keep explicit window-title requests and project commands on their existing routes.
+    match = re.fullmatch(r"(minimize|maximize|restore|focus|close|switch to)\s+(?:the\s+)?window\s+(.+)", sentence, re.I)
     if match:
-        target = match.group(1).strip().strip('"')
-        target = re.sub(r"\s+(?:for me|please|sir)[.!? ]*$", "", target, flags=re.I).strip()
-        if target and len(target) <= 160 and not any(c in target for c in "\r\n"):
-            verb = "open" if raw.casefold().startswith("open ") else "launch"
-            return verb + " " + target
+        return f"pc window {_APP_ACTIONS[match.group(1).casefold()]} {match.group(2)}"
+    action_names = "|".join(_APP_ACTIONS)
+    match = re.fullmatch(rf"({action_names})\s+(.+)", sentence, re.I)
+    if match and not match.group(2).casefold().startswith(("project ", "power plan ", "workflow ")):
+        target = app_target(match.group(2))
+        return f"app window {_APP_ACTIONS[match.group(1).casefold()]} {target}" if target else None
+    match = re.fullmatch(r"bring (.+?) (?:up|to (?:the )?(?:front|foreground))", sentence, re.I)
+    if match:
+        target = app_target(match.group(1))
+        return f"app window focus {target}" if target else None
+    match = re.fullmatch(r"(open|launch|start|run the app|pull up|bring up)\s+(.+)", sentence, re.I)
+    if match:
+        verb, value = match.groups()
+        target = app_target(value)
+        if target:
+            if verb.casefold() == "run the app" or re.search(
+                r"^(?:the\s+)?(?:app(?:lication)?|program)\s+|\s+(?:app(?:lication)?|program)$", value, re.I
+            ):
+                return f"app launch {target}"
+            return ("launch " if verb.casefold() in {"launch", "start", "run the app"} else "open ") + target
     match = re.fullmatch(r"(?:search for|look up|find information about)\s+(.+)", raw, re.I)
     if match and len(match.group(1).strip()) <= 500:
         return "search " + match.group(1).strip()

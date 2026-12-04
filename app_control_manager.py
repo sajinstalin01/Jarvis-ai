@@ -176,17 +176,15 @@ class AppControlManager:
         return True, f"Requested {action} for {app.label}."
 
     def open_known_app(self, name, search_query=None):
-        from core.appidentity import desktop_apps, desktop_window_action, fold, spelling_variants
+        from core.appidentity import desktop_window_action
 
         if not self.permissions.has("app_launch"):
             return False, "App-launch permission is disabled. Use 'grant permission launch apps' to enable it."
         if not launch_app:
             return False, "App launching helper is unavailable."
         if not search_query and platform.system() == "Windows":
-            requested = set(spelling_variants(name))
-            requested.update(value[:-3] for value in requested.copy() if value.endswith("exe"))
             try:
-                match = next((item for item in desktop_apps() if {fold(item.name), fold(item.label)} & requested), None)
+                match = next(iter(self._matching_apps(name)), None)
             except RuntimeError:
                 match = None
             if match:
@@ -194,6 +192,49 @@ class AppControlManager:
                 extra = " Brought it to the front." if focused else " Its existing window is still open."
                 return True, f"{match.label} is already open." + extra
         return launch_app(name, search_query=search_query)
+
+    @staticmethod
+    def _matching_apps(name):
+        from core.appidentity import ALIASES, desktop_apps, fold
+
+        alias = ALIASES.get(name.casefold(), {}).get("Windows", "")
+        candidates = {fold(name.casefold().removesuffix(".exe")), fold(alias.casefold().removesuffix(".exe"))} - {""}
+        return [app for app in desktop_apps() if {fold(app.name), fold(app.label)} & candidates]
+
+    def _named_app_request(self, raw):
+        launch = re.fullmatch(r"app launch (.+)", raw, re.I)
+        if launch:
+            return self.open_known_app(launch.group(1).strip())[1]
+        action = re.fullmatch(r"app window (focus|minimize|maximize|restore|close) (.+)", raw, re.I)
+        status = re.fullmatch(r"app status (.+)", raw, re.I)
+        if raw.casefold() != "app running" and not (action or status):
+            return None
+        if not self.permissions.has("app_list"):
+            return "Enable Read Apps in JARVIS permissions to see open apps."
+        try:
+            if raw.casefold() == "app running":
+                rows = self.running_apps()
+                return "\n".join(f"• {row['name']} ({row['windows']} open)" for row in rows) or "No visible apps are open."
+            name = (action.group(2) if action else status.group(1)).strip()
+            matches = self._matching_apps(name)
+            if not matches:
+                return f"No visible window for {name} is open."
+            if not action:
+                count = sum(app.windows for app in matches)
+                return f"{matches[0].label} is open with {count} {'window' if count == 1 else 'windows'}."
+            if not self.permissions.has("window_control"):
+                return "Enable Window Control in JARVIS permissions to manage open apps."
+            if len(matches) > 1:
+                return f"Multiple instances of {matches[0].label} are open. Choose one in Apps & Tools → Open apps."
+            selected = matches[0]
+            verb = action.group(1).casefold()
+            if verb == "close" and not self._confirm(
+                "Close app windows", f"Ask {selected.label} to close its visible windows? It may ask you to save.",
+            ):
+                return "Close request cancelled."
+            return self.app_window_action(selected.identifier, verb, confirmed=verb == "close")[1]
+        except (OSError, RuntimeError) as exc:
+            return str(exc)
 
     def handle_command(self, raw: str):
         """Return a response for app-control commands, or None when unrelated."""
@@ -206,6 +247,9 @@ class AppControlManager:
             return permission_response
 
         p = raw.casefold()
+        app_request = self._named_app_request(raw)
+        if app_request is not None:
+            return app_request
         if p in {"apps", "list apps", "show apps", "installed apps", "search apps"}:
             return self._app_search()
         match = re.fullmatch(r"(?:apps|search apps|search app|find app|list apps)\s+search\s+(.+)", raw, flags=re.I)

@@ -130,8 +130,10 @@ from font_manager import (get_font_settings, install_font_menu, load_custom_font
 from open_command import parse_open_payload, safe_website_url
 from app_control_manager import AppControlManager
 from jarvis_ai import generate_response
+from core.action_suggestions import SYSTEM_INSTRUCTION, is_suggestion_candidate, parse_suggestion
 from core.api_key_manager import check_all_api_keys, format_api_status, get_api_keys
 from core.command_control import control_action, normalize as normalize_command_control
+from core.intent_router import is_compound_app_request, normalize_natural_command, request_body
 from startup_greeting import startup_message, startup_selection
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
@@ -181,6 +183,7 @@ class _VoiceCommandRelay(QObject):
     reminder_speech_requested = pyqtSignal(str)
     transcript_requested = pyqtSignal(str)
     answer_requested = pyqtSignal(str, str, bool, int, str, str)
+    action_suggested = pyqtSignal(object, bool, int, str, str)
     error_requested = pyqtSignal(str, bool, int, str)
     delta_requested = pyqtSignal(str, str, int, str, bool)
     confirmation_ready = pyqtSignal(str)
@@ -221,6 +224,7 @@ class JarvisBridge:
         self._voice_relay.answer_requested.connect(
             self._ai_answer_on_ui, Qt.ConnectionType.QueuedConnection
         )
+        self._voice_relay.action_suggested.connect(self._review_action_suggestion, Qt.ConnectionType.QueuedConnection)
         self._voice_relay.error_requested.connect(
             self._ai_error_on_ui, Qt.ConnectionType.QueuedConnection
         )
@@ -780,17 +784,14 @@ class JarvisBridge:
         except Exception:
             pass
 
-    def _local_command(self, text):
+    def _local_command(self, text, *, interpret=True):
         raw = text.strip()
-        try:
-            from core.intent_router import normalize_natural_command
-            routed = normalize_natural_command(raw)
-            if routed and routed.casefold() != raw.casefold():
-                self.ui.write_log("SYS: Interpreting natural-language request as a supported local command.")
-                raw = routed
-        except Exception as router_error:
-            self.ui.write_log(f"INTENT: Router unavailable ({type(router_error).__name__}); using standard commands.")
+        if interpret:
+            raw = normalize_natural_command(raw) or raw
         p = raw.casefold()
+        if p == "weather forecast":
+            self.ui._win._dashboard._open_forecast()
+            return "Opened the weather forecast."
         if p in {"undo","undo last","undo last action"}:
             from core.undo import undo_last
             return undo_last()
@@ -825,28 +826,16 @@ class JarvisBridge:
         if pc_response is not None:
             return pc_response
         if p in {"help", "commands", "what can you do"}:
-            return ("Available commands:\n"
-                    "• launch <app> [search <query>]; apps; apps search <name>; refresh apps\n"
-                    "• permissions; grant/revoke permission <read apps|launch apps|type text|send message|call|all>\n"
-                    "• type text <plain text> (permission + per-action confirmation)\n"
-                    "• draft message on <whatsapp|telegram>: <text> (draft only)\n"
-                    "• prepare call on <whatsapp|telegram> (opens app; you place call)\n"
-                    "• open <google|youtube|github|gmail|wikipedia>\n"
-                    "• search <query>; calculate <expression>\n"
-                    "• pc status, pc lock, pc mute, pc screenshot, pc metrics, pc windows, pc monitors\n"
-                    "• pc control help — permission-gated mouse/keyboard/window/settings/power controls\n"
-                    "• remember <fact>, memories [search], forget memory <id>, history [search]\n"
-                    "• memory auto [on|off|status] — privacy-conscious local learning\n"
-                    "• api status / api check — live health check for every configured API key\n"
-                    "• calendar today / calendar tomorrow / briefing — local agenda and daily tasks\n"
-                    "• Unlimited key pools: GROQ_API_KEY_2... or api_keys lists in local config\n"
-                    "• remind me in 10 minutes to <task>; remind me daily/weekly/monthly to <task>; snooze reminder <id> for <minutes> minutes\n"
-                    "• save workflow <name>: launch <app>; open <site>; search <query>\n"
-                    "• run workflow <name>; workflows; workflow studio schedule/history; developer diagnostics\n"
-                    "• tasks add/list/due/done/delete; project add/use/index; voice commands work with these aliases\\n"
-                    "• monitor on/off/status/snapshot/history/alerts; resource alerts are local-only\\n"
-                    "• alexa setup/status; devices list/find; turn on/off <Home Assistant entity_id>\\n"
-                    "• remote server start / remote server stop")
+            return ("Ask JARVIS in your own words. Here are some examples.\n"
+                    "• Could you open Visual Studio Code?\n"
+                    "• Is Chrome already open?\n"
+                    "• Bring Notepad to the front.\n"
+                    "• Close the Calculator app.\n"
+                    "• Show open apps or check my computer.\n"
+                    "• Show me the weather or read my daily briefing.\n"
+                    "• Add a task to prepare tomorrow's demo.\n"
+                    "• Check my API keys or open remote access.\n\n"
+                    "You can also ask questions. Use the dashboard to browse available controls and permissions.")
         if p in {"api keys", "api providers"}:
             rows = []
             for provider in ("groq", "gemini"):
@@ -985,14 +974,17 @@ class JarvisBridge:
         prompt = str(text or "").strip()
         if not prompt:
             return
-        if action := control_action(prompt):
+        assistant = self.ui._win._assistant_name
+        body = request_body(prompt, assistant)
+        routed = normalize_natural_command(prompt, assistant=assistant)
+        if action := control_action(routed or body):
             self._apply_command_control(action)
             return False
         if self._commands_paused:
-            self.ui.write_log("SYS: Commands are paused. Type or say ‘resume’ to continue.")
+            self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
             return False
         generation = self._command_generation
-        command = prompt.casefold().rstrip("?.!").strip()
+        command = (routed or body).casefold().rstrip("?.!").strip()
         if command in API_STATUS_COMMANDS:
             if not self._api_check_lock.acquire(blocking=False):
                 self.ui.write_log("SYS: API key health check is already running.")
@@ -1010,7 +1002,7 @@ class JarvisBridge:
             return True
         if command.startswith("workflow studio run "):
             self.ui.set_state("EXECUTING")
-            name = prompt[len("workflow studio run "):].strip()
+            name = (routed or body)[len("workflow studio run "):].strip()
             threading.Thread(target=self._run_manual_workflow,
                              args=(name, voice_turn, generation, self._ai_cancel), daemon=True,
                              name="JarvisWorkflow").start()
@@ -1037,12 +1029,13 @@ class JarvisBridge:
         try:
             # Local PC actions may show dialogs or create Qt widgets, so run them
             # on the GUI thread. Provider/network calls are dispatched separately.
-            local = self._local_command(prompt)
+            local = ("I can handle those app actions individually. Send them in the order you want them done."
+                     if is_compound_app_request(body) else self._local_command(routed or body or prompt, interpret=False))
             if local is not None:
                 try:
-                    command=prompt.strip().casefold()
-                    if command not in {"activity log","activity","actions history"}:
-                        parts=command.split()
+                    activity=(routed or prompt).strip().casefold()
+                    if activity not in {"activity log","activity","actions history"}:
+                        parts=activity.split()
                         category=" ".join(parts[:2]) if parts and parts[0] in {"pc","tasks","remind","cancel","snooze","launch","open","fm","workflow","project","plugins","backup","monitor","remote","security","devices","remember","forget","undo"} else (parts[0] if parts else "assistant")
                         outcome="failed" if any(x in str(local).casefold() for x in ("failed","not found","unavailable","rejected")) else "completed"
                         self.store.record_action(category,outcome)
@@ -1063,7 +1056,7 @@ class JarvisBridge:
             threading.Thread(
                 target=self._generate_response_worker,
                 args=(prompt, voice_turn, generation, request, conversation, self._ai_cancel,
-                      preferences.address, preferences.style),
+                      preferences.address, preferences.style, is_suggestion_candidate(prompt, assistant)),
                 daemon=True,
                 name="JarvisAIResponse",
             ).start()
@@ -1075,17 +1068,32 @@ class JarvisBridge:
                 self.ui.set_state("LISTENING")
         return async_started
 
-    def _generate_response_worker(self, prompt, voice_turn, generation, request, conversation, cancel, address, style):
+    def _generate_response_worker(self, prompt, voice_turn, generation, request, conversation, cancel, address, style,
+                                  suggest_action=False):
         """Perform provider I/O off-thread and return results through Qt signals."""
         try:
-            context, memories = self._context(prompt, conversation)
             primary, settings = selected_provider("llm")
             model = settings.get("model") or None
+            models = {"primary": primary, "groq_model": model if primary == "groq" else None,
+                      "gemini_model": model if primary == "gemini" else None,
+                      "openai_model": model if primary == "openai" else None}
+            if suggest_action and not cancel.is_set():
+                deadline = time.monotonic() + 7
+                try:
+                    decision, _ = generate_response(prompt, **models, timeout=5, temperature=0,
+                                                    system_instruction=SYSTEM_INSTRUCTION,
+                                                    cancelled=lambda: cancel.is_set() or time.monotonic() >= deadline)
+                    suggestion = parse_suggestion(decision, prompt)
+                except Exception:
+                    suggestion = None
+                if cancel.is_set():
+                    return
+                if suggestion:
+                    self._voice_relay.action_suggested.emit(suggestion, voice_turn, generation, request, conversation)
+                    return
+            context, memories = self._context(prompt, conversation)
             answer, provider = generate_response(
-                prompt, context=context, saved_memories=memories, primary=primary,
-                groq_model=model if primary == "groq" else None,
-                gemini_model=model if primary == "gemini" else None,
-                openai_model=model if primary == "openai" else None,
+                prompt, context=context, saved_memories=memories, **models,
                 timeout=20,
                 address=address, style=style, cancelled=cancel.is_set,
                 on_delta=lambda text, reset: self._voice_relay.delta_requested.emit(
@@ -1123,6 +1131,23 @@ class JarvisBridge:
             self._deferred_work.append((callback, args))
             return True
         return False
+
+    def _review_action_suggestion(self, suggestion, voice_turn, generation, request, conversation):
+        args = (suggestion, voice_turn, generation, request, conversation)
+        if request not in self._ai_pending or self._ignore_or_defer(generation, self._review_action_suggestion, args):
+            return
+        approved = self.app_control._confirm("Confirm suggested action", f"{suggestion.preview}?")
+        if generation != self._command_generation or request not in self._ai_pending:
+            return
+        if approved and not self._commands_paused:
+            try:
+                result = self._local_command(suggestion.command, interpret=False)
+            except (OSError, ValueError, RuntimeError):
+                result = "Windows could not complete the suggested action."
+            answer = result or "The suggested action is unavailable."
+        else:
+            answer = "The suggested action was cancelled."
+        self._ai_answer_on_ui(answer, "", voice_turn, generation, request, conversation)
 
     def _ai_answer_on_ui(self, answer, provider, voice_turn, generation, request="", conversation="legacy"):
         if self._ignore_or_defer(generation, self._ai_answer_on_ui,
