@@ -446,7 +446,6 @@ class JarvisBridge:
     def _apply_desktop_preferences(self):
         settings = get_preferences()
         self._voice.set_voice_chat(bool(settings.get("always_listen")))
-        self._voice.set_voice_interrupt(bool(settings.get("voice_interrupt", True)))
         self._voice.set_wake_conversation(settings.get("wake_conversation_seconds", 35))
         self.ui._win._refresh_voice_chat_btn()
         self._refresh_private_vpn()

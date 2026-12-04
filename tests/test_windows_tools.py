@@ -10,7 +10,6 @@ import psutil
 
 from app_permissions import resolve_permission
 from core import windows_tools as tools
-from core.command_control import playback_control
 
 
 class WindowsToolsTests(unittest.TestCase):
@@ -75,10 +74,6 @@ class WindowsToolsTests(unittest.TestCase):
             tools.internet_speed(cancel, open_url)
         open_url.assert_not_called()
 
-    def test_permissions_and_fixed_voice_actions(self):
+    def test_windows_control_permission_labels(self):
         self.assertEqual(resolve_permission("hardware control"), "hardware_control")
         self.assertEqual(resolve_permission("system clock"), "system_clock")
-        self.assertEqual(playback_control("Hey Jarvis, stop speaking."), "stop speech")
-        self.assertEqual(playback_control("Jarvis resume speech"), "resume speech")
-        self.assertIsNone(playback_control("stop speaking"))
-        self.assertIsNone(playback_control("Jarvis restart Windows"))

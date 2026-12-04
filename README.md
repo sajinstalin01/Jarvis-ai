@@ -85,7 +85,7 @@ Clear requests for supported actions are handled locally. For some less direct a
 
 Open **PC Control** for mouse, keyboard, running processes, hardware, and the local system clock. Use **Tools → Internet speed** for a download and upload estimate. **Automation → Task Console** keeps task results available and lets you turn popups off.
 
-With the always-on mic or wake listening active, say “Jarvis, pause speech,” “Jarvis, resume speech,” or “Jarvis, stop.” Use **Ctrl+Alt+F8** to stop or **Ctrl+Alt+F9** to pause and resume from another Windows app when the shortcuts are available. [Windows controls and permissions guide](docs/NEXT_GENERATION.md#control-windows)
+The always-on mic resumes listening between spoken replies. During a reply, use **F8** to stop, **F9** to pause or resume, or the microphone button to interrupt and speak. From another Windows app, use **Ctrl+Alt+F8/F9** when the shortcuts are available. [Windows controls and permissions guide](docs/NEXT_GENERATION.md#control-windows)
 
 ## App discovery and interaction permissions
 

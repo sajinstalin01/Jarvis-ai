@@ -8,20 +8,24 @@ import wave
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 DEFAULT_LABEL = "System default"
 WAKE_CHIME = Path(__file__).resolve().parents[1] / "assets" / "wake.wav"
+_PORTAUDIO_LOCK = Lock()  # PortAudio device setup and teardown share process-wide native state.
 
 
 @contextmanager
 def _portaudio():
     import pyaudio
 
-    audio = pyaudio.PyAudio()
+    with _PORTAUDIO_LOCK:
+        audio = pyaudio.PyAudio()
     try:
         yield audio
     finally:
-        audio.terminate()
+        with _PORTAUDIO_LOCK:
+            audio.terminate()
 
 
 def _devices(audio, kind):
@@ -37,7 +41,9 @@ def _devices(audio, kind):
 
 def list_devices(kind="input"):
     try:
-        with _portaudio() as audio:
+        with _portaudio() as audio, _PORTAUDIO_LOCK:
+            if kind is None:
+                return [audio.get_device_info_by_index(index)["name"] for index in range(audio.get_device_count())]
             return list(dict.fromkeys(label for _, _, label in _devices(audio, kind)))
     except (ImportError, OSError):
         return []
@@ -68,7 +74,7 @@ def _resolve(audio, label, kind, *, partial=False):
 
 
 def resolve_input(name):
-    with _portaudio() as audio:
+    with _portaudio() as audio, _PORTAUDIO_LOCK:
         return _resolve(audio, name, "input")
 
 
@@ -94,71 +100,75 @@ def open_input(device="", *, sample_rate=None, chunk_size=1024, use_default_if_m
     """Open a usable 16-bit stream and present mono frames to voice recognition."""
     try:
         with _portaudio() as audio:
-            try:
-                index = _resolve(audio, device, "input", partial=partial)
-            except OSError:
-                if not use_default_if_missing:
-                    raise
-                index = None
-                if on_status:
-                    on_status("Saved microphone is unavailable. Using the system default microphone.")
-            if index is None:
+            fallback = False
+            with _PORTAUDIO_LOCK:
                 try:
-                    default = audio.get_default_input_device_info()
-                except OSError as exc:
-                    raise OSError("No default microphone. Select an available input in Audio Devices.") from exc
-                index = int(default["index"])
-                info = default
-            else:
-                info = audio.get_device_info_by_index(index)
-            fmt = audio.get_format_from_width(2)
-            rates = tuple(dict.fromkeys(rate for rate in (
-                sample_rate, int(info.get("defaultSampleRate") or 48000), 48000, 44100, 16000
-            ) if rate and 8000 <= rate <= 192000))
-            channels = (1, 2) if info.get("maxInputChannels", 0) >= 2 else (1,)
-            stream = None
-            last_error = None
-            for rate in rates:
-                for count in channels:
+                    index = _resolve(audio, device, "input", partial=partial)
+                except OSError:
+                    if not use_default_if_missing:
+                        raise
+                    index = None
+                    fallback = True
+                if index is None:
                     try:
-                        stream = audio.open(format=fmt, channels=count, rate=rate, input=True,
-                                            input_device_index=index, frames_per_buffer=chunk_size)
-                        break
+                        info = audio.get_default_input_device_info()
                     except OSError as exc:
-                        last_error = exc
-                if stream is not None:
-                    break
+                        raise OSError("No default microphone. Select an available input in Audio Devices.") from exc
+                    index = int(info["index"])
+                else:
+                    info = audio.get_device_info_by_index(index)
+                fmt = audio.get_format_from_width(2)
+                rates = tuple(dict.fromkeys(rate for rate in (
+                    sample_rate, int(info.get("defaultSampleRate") or 48000), 48000, 44100, 16000
+                ) if rate and 8000 <= rate <= 192000))
+                channels = (1, 2) if info.get("maxInputChannels", 0) >= 2 else (1,)
+                stream = None
+                last_error = None
+                for rate in rates:
+                    for count in channels:
+                        try:
+                            stream = audio.open(format=fmt, channels=count, rate=rate, input=True,
+                                                input_device_index=index, frames_per_buffer=chunk_size)
+                            break
+                        except OSError as exc:
+                            last_error = exc
+                    if stream is not None:
+                        break
             if stream is None:
                 raise OSError("Could not open the microphone. Check OS microphone permissions, try a different input, or close another app using it.") from last_error
             try:
+                if fallback and on_status:
+                    on_status("Saved microphone is unavailable. Using the system default microphone.")
                 yield InputCapture(stream, rate, count, str(info["name"]))
             finally:
-                stream.close()
+                with _PORTAUDIO_LOCK:
+                    stream.close()
     except ImportError as exc:
         raise RuntimeError("Microphone capture needs PyAudio and PortAudio. Run the JARVIS setup script.") from exc
 
 
 def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, wait=None, on_pcm=None):
     with _portaudio() as audio:
-        index = _resolve(audio, device, "output")
-        fmt = audio.get_format_from_width(width)
-        try:
-            stream = audio.open(format=fmt, channels=channels, rate=rate, output=True,
-                                output_device_index=index, frames_per_buffer=rate // 40)
-        except OSError:
-            from audioop import ratecv, tostereo
+        with _PORTAUDIO_LOCK:
+            index = _resolve(audio, device, "output")
+            fmt = audio.get_format_from_width(width)
+            try:
+                stream = audio.open(format=fmt, channels=channels, rate=rate, output=True,
+                                    output_device_index=index, frames_per_buffer=rate // 40)
+            except OSError:
+                from audioop import ratecv, tostereo
 
-            info = (audio.get_default_output_device_info() if index is None
-                    else audio.get_device_info_by_index(index))
-            native_rate = int(info["defaultSampleRate"])
-            if channels == 1 and int(info["maxOutputChannels"]) >= 2:
-                frames = tostereo(frames, width, 1, 1)
-                channels = 2
-            if rate != native_rate:
-                frames, _ = ratecv(frames, width, channels, rate, native_rate, None)
-                rate = native_rate
-            stream = audio.open(format=fmt, channels=channels, rate=rate, output=True,
-                                output_device_index=index, frames_per_buffer=rate // 40)
+                info = (audio.get_default_output_device_info() if index is None
+                        else audio.get_device_info_by_index(index))
+                native_rate = int(info["defaultSampleRate"])
+                if channels == 1 and int(info["maxOutputChannels"]) >= 2:
+                    frames = tostereo(frames, width, 1, 1)
+                    channels = 2
+                if rate != native_rate:
+                    frames, _ = ratecv(frames, width, channels, rate, native_rate, None)
+                    rate = native_rate
+                stream = audio.open(format=fmt, channels=channels, rate=rate, output=True,
+                                    output_device_index=index, frames_per_buffer=rate // 40)
         try:
             step = (rate // 40) * width * channels
             for start in range(0, len(frames), step):
@@ -174,7 +184,8 @@ def _play_pcm(frames, rate, width, channels, device, cancelled, on_level=None, w
                     if on_pcm:
                         on_pcm(block, rate, channels)
         finally:
-            stream.close()
+            with _PORTAUDIO_LOCK:
+                stream.close()
             if on_level:
                 on_level(0.0)
 

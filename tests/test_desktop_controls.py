@@ -1,16 +1,55 @@
 import struct
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Barrier, Lock
+from time import sleep
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from core.audio_devices import open_input
+from core.audio_devices import list_devices, open_input
 from core.command_control import control_action
 from jarvis_services import JarvisStore
 
 
 class DesktopControlTests(unittest.TestCase):
+    def test_parallel_device_discovery_serializes_native_calls(self):
+        active = Lock()
+        barrier = Barrier(2)
+        calls = []
+
+        def simulated_native_call(name):
+            self.assertTrue(active.acquire(blocking=False), f"PortAudio call overlapped at {name}")
+            try:
+                calls.append(name)
+                sleep(.01)  # Native PyAudio operations can run while another Python thread executes.
+            finally:
+                active.release()
+
+        class FakePortAudio:
+            def __init__(self):
+                simulated_native_call("initialize")
+
+            def get_device_count(self):
+                simulated_native_call("enumerate")
+                return 0
+
+            def terminate(self):
+                simulated_native_call("terminate")
+
+        def discover(kind):
+            barrier.wait(timeout=2)
+            return list_devices(kind)
+
+        with patch.dict(sys.modules, {"pyaudio": SimpleNamespace(PyAudio=FakePortAudio)}):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                jobs = [pool.submit(discover, kind) for kind in ("input", "output")]
+                self.assertEqual([job.result(timeout=3) for job in jobs], [[], []])
+        self.assertCountEqual(calls, ["initialize", "enumerate", "terminate"] * 2)
+
     def test_microphone_can_open_at_native_rate_using_stereo(self):
         stream = Mock()
         stream.read.return_value = struct.pack("<hhhh", 1000, 4000, 3000, 5000)

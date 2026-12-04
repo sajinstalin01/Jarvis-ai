@@ -24,11 +24,3 @@ def normalize(text):
 
 def control_action(text):
     return _ACTIONS.get(normalize(text))
-
-
-def playback_control(text):
-    """Recognize only an addressed control phrase while the assistant is speaking."""
-    words = " ".join(str(text).casefold().strip(" \t?.,!").split()).removeprefix("hey ")
-    if not words.startswith(("jarvis ", "jarvis, ")):
-        return None
-    return control_action(words)

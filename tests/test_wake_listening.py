@@ -178,28 +178,30 @@ class WakeListeningTests(unittest.TestCase):
         self.check_events(("command", "open"), ("command", "close"))
         self.controller.set_voice_chat(False)
 
-    def test_playback_accepts_only_addressed_controls(self):
-        self.controller.set_voice_interrupt(True)
-        self.controller.speak("A response is playing.", selection=("system-tts", {}))
+    def test_always_on_mic_activated_during_startup_waits_for_playback(self):
+        self.controller.speak("Startup greeting.", selection=("system-tts", {}))
         self.assertTrue(self.playing.wait(timeout=2))
-        replies = iter(("restart Windows", "Jarvis, pause speech", "Jarvis resume speech"))
-        self.recognizer.recognize_google.side_effect = lambda *args, **kwargs: next(replies, "unrelated")
-
-        def apply_control(action):
-            if action == "pause speech":
-                self.controller.pause_speech()
-            elif action == "resume speech":
-                self.controller.resume_speech()
-                self.controller.set_voice_chat(False)
-            self.results.put(action)
-
-        self.controller.on_result = apply_control
         self.controller.set_voice_chat(True)
-        self.assertEqual(self.results.get(timeout=2), "pause speech")
-        self.assertEqual(self.results.get(timeout=2), "resume speech")
-        self.controller.stop()
         with self.assertRaises(queue.Empty):
-            self.results.get(timeout=.1)
+            self.events.get(timeout=.1)
+        self.playing.clear()
+        self.check_events(("command", "open"), ("command", "close"))
+        self.assertEqual(self.results.get(timeout=2), "time")
+
+    def test_resuming_playback_cancels_background_capture(self):
+        def listen(source, **_):
+            while True:
+                source.stream.read(source.CHUNK)
+
+        self.recognizer.listen.side_effect = listen
+        self.controller.speak("Startup greeting.", selection=("system-tts", {}))
+        self.assertTrue(self.playing.wait(timeout=2))
+        self.controller.pause_speech()
+        self.controller.set_voice_chat(True)
+        self.check_events(("command", "open"))
+        self.controller.resume_speech()
+        self.check_events(("command", "close"))
+        self.recognizer.recognize_google.assert_not_called()
 
     def test_always_listening_retries_temporary_recognition_failure(self):
         self.recognizer.recognize_google.side_effect = [OSError("Temporary service outage"), "time"]

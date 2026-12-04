@@ -40,10 +40,6 @@ class DesktopPreferencesDialog(QDialog):
         mic_hint = QLabel("Detected phrases go to your selected recognizer. Mute pauses listening.")
         mic_hint.setWordWrap(True)
         form.addRow(mic_hint)
-        self._voice_interrupt = QCheckBox("Hear JARVIS stop, pause, and resume commands during playback")
-        self._voice_interrupt.setChecked(bool(settings.get("voice_interrupt", True)))
-        self._voice_interrupt.setToolTip("Uses the configured recognizer when the always-on mic or wake listening is active.")
-        form.addRow(self._voice_interrupt)
         self._wake = QCheckBox("Listen for the wake word at Windows sign-in")
         self._wake.setChecked(bool(settings.get("wake_at_sign_in")))
         form.addRow(self._wake)
@@ -100,7 +96,6 @@ class DesktopPreferencesDialog(QDialog):
         try:
             save_all(instagram_url=link, wake_at_sign_in=self._wake.isChecked(), hands_free=self._hands_free.isChecked(),
                      always_listen=self._always.isChecked(), remote_https_url=relay,
-                     voice_interrupt=self._voice_interrupt.isChecked(),
                      wake_conversation_seconds=self._wake_window.value(),
                      remote_transport=self._transport.currentData())
         except OSError:
