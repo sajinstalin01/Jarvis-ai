@@ -95,6 +95,17 @@ class FeatureHub:
             if p.startswith("workflow studio enable "): return self.workflow_set(s[23:].strip(), True)
             if p.startswith("workflow studio disable "): return self.workflow_set(s[24:].strip(), False)
             if p in {"plugins","plugins list","plugin sdk"}: return self.plugin_list()
+            switch = re.fullmatch(r"(enable|disable)\s+(?:jarvis\s+)?plugin\s+(.+)", p)
+            if switch:
+                from memory.config_manager import save_plugin_enabled
+                matches = [entry for entry in self.plugin_ui_list() if entry["valid"]
+                           and switch[2] in (entry["name"].casefold(), entry["id"].casefold())]
+                if len(matches) != 1:
+                    return "Choose an exact installed plugin name or ID from ‘plugins list’."
+                entry = matches[0]
+                enabled = switch[1] == "enable"
+                save_plugin_enabled(entry["name"], enabled)
+                return f"{entry['name']} is now {'enabled' if enabled else 'disabled'}."
             if p=="plugins validate": return self.plugin_validate()
             if p.startswith("plugin "):
                 from features.plugins import run

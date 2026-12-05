@@ -83,8 +83,9 @@ class PCOperator:
   if m:return self.hotkey(m.group(1))
   m=re.fullmatch(r"pc keyboard press ([A-Za-z0-9_+-]+)",s,re.I)
   if m:return self.press_key(m.group(1))
-  m=re.fullmatch(r"pc settings? (wifi|wi-fi|bluetooth|display|sound|brightness|power|network)",s,re.I)
-  if m:return self.settings(m.group(1).casefold())
+  from core.windows_settings import settings_target
+  page = settings_target(s)
+  if page is not None:return self.settings(page)
   if p=="pc volume status":
    from actions.computer_settings import volume_status
    return volume_status()
@@ -234,12 +235,18 @@ class PCOperator:
    g=self.gui();g.press(key);return "Pressed "+key+"."
   except Exception as e:return "Key press failed safely: "+str(e)
  def settings(self,page):
-  if platform.system()!="Windows":return "Settings shortcuts require Windows 10/11."
-  uri={"wifi":"ms-settings:network-wifi","wi-fi":"ms-settings:network-wifi","network":"ms-settings:network","bluetooth":"ms-settings:bluetooth","display":"ms-settings:display","sound":"ms-settings:sound","brightness":"ms-settings:display","power":"ms-settings:powersleep"}[page]
-  ok,msg=self.approve("system_settings","Open Windows settings","Open "+page+" settings? JARVIS will not toggle settings automatically.",confirmation_required=False)
-  if not ok:return msg
-  try:os.startfile(uri);return "Opened Windows settings: "+page+". Change it manually."
-  except Exception as e:return "Could not open settings: "+str(e)
+  return self.open_settings(page)[1]
+ def open_settings(self,page):
+  if platform.system()!="Windows":return False,"Settings shortcuts require Windows 10/11."
+  from core.windows_settings import page_id
+  target=page_id(page)
+  ok,msg=self.approve("system_settings","Open Windows Settings","Open "+page+"?",confirmation_required=False)
+  if not ok:return False,msg
+  try:
+   os.startfile("ms-settings:"+(target or ""))
+  except OSError as error:return False,"Windows could not open Settings: "+str(error)
+  if target is None:return True,f"Opened Windows Settings. Use its search field for “{page}”."
+  return True,"Requested Windows Settings"+(f" · {page}." if target else ".")
  def volume(self,action):
   try:
    if not self.permissions.has("system_settings"):return "Permission disabled. Use 'grant permission system settings' first."

@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_PERMISSION_FILE = ROOT / "config" / "app_permissions.json"
 
 PERMISSION_INFO = {
+    "whatsapp_send": {
+        "label": "Send a WhatsApp message",
+        "description": "Submit one message to an identified number after confirming its recipient and full text.",
+        "default": False,
+    },
     "app_list": {
         "label": "Read installed app names",
         "description": "List/search registered Windows app display names only; not private app content.",
@@ -56,8 +61,8 @@ PERMISSION_INFO = {
         "default": True,
     },
     "system_settings": {
-        "label": "Open system settings and adjust volume",
-        "description": "Allow confirmed Windows Settings navigation and media volume keys.",
+        "label": "Windows Settings and audio controls",
+        "description": "Open native settings pages, adjust audio and change a named Windows switch after confirmation.",
         "default": True,
     },
     "system_power": {
@@ -83,6 +88,8 @@ PERMISSION_INFO = {
 }
 
 PERMISSION_ALIASES = {
+    "whatsapp sending": "whatsapp_send", "whatsapp send": "whatsapp_send",
+    "app launching": "app_launch", "process management": "process_control",
     "read": "app_list",
     "read apps": "app_list",
     "read_apps": "app_list",
@@ -192,8 +199,7 @@ class PermissionStore:
             "\nDesktop input, window control, system settings and system power are enabled automatically for fresh installs and migrated permission files. "
             "Low-risk reversible actions run without repeated prompts; clicks, typing, closing windows, hotkeys "
             "and power actions still require confirmation. This is not a Windows administrator/UAC grant. "
-            "Typing via the separate type-text workflow, message drafts and calls remain opt-in. Private app contents, arbitrary file access, "
-            "unattended calls and automatic message sending are not enabled."
+            "Typing, message drafts and calls have separate controls. Enable WhatsApp sending to submit a confirmed message."
         )
         return "\n".join(rows)
 

@@ -78,6 +78,115 @@ def _process_is_critical(pid):
         api.CloseHandle(handle)
 
 
+def find_process(rows, target):
+    name = target.strip().casefold().removesuffix(".exe")
+    matches = [row for row in rows if (str(row.pid) == name if name.isdecimal()
+                                      else row.name.casefold().removesuffix(".exe") == name)]
+    if len(matches) != 1:
+        if matches:
+            raise ValueError("Several processes match. Specify PID " + ", ".join(str(r.pid) for r in matches[:12]) + ".")
+        raise ValueError("No running process matches that exact name or PID.")
+    return matches[0]
+
+
+def set_windows_switch(page, label, enabled, cancelled):
+    """Change one named UI Automation toggle in the foreground Windows Settings app."""
+    from core.windows_settings import ALIASES, PAGE_IDS, normalized
+
+    _windows()
+    if page not in PAGE_IDS or not label or len(label) > 120:
+        raise ValueError("Choose a Windows Settings page and the exact switch label.")
+    try:
+        from comtypes import CoInitialize, CoUninitialize
+        from pywinauto import Desktop
+        from pywinauto.uia_defines import NoPatternInterfaceError
+    except ImportError:
+        raise RuntimeError("Run install.bat to install the Windows accessibility components for switch control.") from None
+
+    if cancelled():
+        raise InterruptedError("Cancelled.")
+    os.startfile("ms-settings:" + page)
+    api = ctypes.windll.user32
+    api.GetForegroundWindow.restype = wintypes.HWND
+    api.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+    api.FindWindowExW.restype = wintypes.HWND
+    expected = Path(os.environ["SystemRoot"]) / "ImmersiveControlPanel" / "SystemSettings.exe"
+    page_names = {normalized(k) for k, v in ALIASES.items() if v == page} | {normalized(page)}
+    def executable(hwnd):
+        pid = wintypes.DWORD()
+        if hwnd:
+            api.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            try:
+                return Path(psutil.Process(pid.value).exe())
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        return None
+
+    def active_settings():
+        hwnd = api.GetForegroundWindow()
+        owner = executable(hwnd)
+        if owner == expected:
+            return hwnd
+        if owner == Path(os.environ["SystemRoot"]) / "System32" / "ApplicationFrameHost.exe":
+            child = api.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+            if child and executable(child) == expected:
+                return child
+        return None
+
+    CoInitialize()
+    try:
+        desktop = Desktop(backend="uia")
+        deadline = monotonic() + 6
+        while monotonic() < deadline and not cancelled():
+            hwnd = active_settings()
+            if hwnd:
+                window = desktop.window(handle=hwnd).wrapper_object()
+                matches = []
+                items = window.descendants()
+                # Verify the current page. A previous Settings page can still be visible after launching the URI.
+                has_heading = any(
+                    item.is_visible() and normalized(item.element_info.name or "") in page_names and (
+                        item.element_info.control_type in {"Header", "HeaderItem"}
+                        or any(term in (item.element_info.automation_id or "").casefold()
+                               for term in ("breadcrumb", "pagetitle", "pageheader"))
+                        or (item.element_info.control_type == "Text"
+                            and item.element_info.element.GetCurrentPropertyValue(30173) in range(80051, 80060))
+                    ) for item in items
+                )
+                if not has_heading:
+                    sleep(.18)
+                    continue
+                for item in items:
+                    if (normalized(item.element_info.name or "") == normalized(label)
+                            and item.is_visible() and item.is_enabled()):
+                        try:
+                            matches.append(item.iface_toggle)
+                        except (AttributeError, NotImplementedError, NoPatternInterfaceError):
+                            continue
+                if len(matches) > 1:
+                    raise ValueError("Several switches have that name. Select the intended switch in Windows Settings.")
+                if matches and hwnd == active_settings() and not cancelled():
+                    toggle = matches[0]
+                    state = toggle.CurrentToggleState
+                    wanted = int(enabled)
+                    if state == wanted:
+                        return f"{label} is already {'on' if enabled else 'off'}."
+                    if state not in (0, 1):
+                        raise ValueError("Windows reports an indeterminate switch state.")
+                    toggle.Toggle()
+                    for _ in range(10):
+                        if toggle.CurrentToggleState == wanted:
+                            return f"{label} is now {'on' if enabled else 'off'}."
+                        sleep(.08)
+                    raise RuntimeError("Windows accepted the toggle request. Its final state could not be verified.")
+            sleep(.18)
+        if cancelled():
+            raise InterruptedError("Cancelled.")
+        raise ValueError("Windows Settings did not expose that switch. Check the page, hardware and displayed label.")
+    finally:
+        CoUninitialize()
+
+
 def process_action(row, action):
     _windows()
     if action not in {"End", "Suspend", "Resume"}:

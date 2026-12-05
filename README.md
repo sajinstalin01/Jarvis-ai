@@ -23,10 +23,37 @@ Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **
 - **Expanded third-party shortcuts:** Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, VS Code, Visual Studio, Android Studio, PyCharm, IntelliJ IDEA, Git Bash, GitHub Desktop, Cursor, Windsurf, Sublime Text, Postman, Docker Desktop, Jupyter Notebook, Anaconda Navigator, MySQL Workbench, DBeaver, FileZilla, VLC, OBS Studio, Discord, Telegram, WhatsApp Desktop, Spotify, Zoom, Microsoft Teams, Slack, Notion, Obsidian, Dropbox, OneDrive, Google Drive, Steam, Epic Games Launcher, 7-Zip, WinRAR, Notepad++, Photoshop, Premiere Pro, After Effects, GIMP, Blender, Audacity, HandBrake, DaVinci Resolve and Figma.
 - GUI app shortcut panel now includes Windows Security, Settings, Zoom and Notion in addition to the existing quick-launch buttons. Use commands like `launch computer management`, `launch network connections`, `launch zoom`, `launch teams`, `launch notion`, `launch cursor`, `launch docker desktop`, `launch blender`, `launch gimp`, `launch figma`, `launch postman` or `launch filezilla`. Apps must be installed. JARVIS checks allow-listed aliases, Start Menu shortcuts and registered Store app IDs; it only reports success when a launch target could be handed off. Custom executable paths can still be added to `APP_ALIASES`.
 - Optional microphone input with SpeechRecognition and PyAudio; optional spoken responses with pyttsx3.
-- WhatsApp/Telegram interaction uses opt-in, permission-gated workflows: JARVIS can prepare a message draft/share link, but never chooses a recipient or presses Send. Call preparation only opens the app; you choose the contact and start the call yourself.
+- JARVIS can prepare WhatsApp and Telegram drafts. The separate **WhatsApp sending** tool submits one confirmed message to an international number or a contact you saved in JARVIS. Call preparation opens the calling app.
 - Safe GitHub fast-forward updater and GitHub Actions syntax checks.
 
 ## Central Settings Hub
+
+### Windows and WhatsApp voice commands
+
+The microphone and text box accept the same commands. Open **Settings → Tool permissions** to enable or disable individual capabilities. You can also say `enable JARVIS tool process control`, `disable JARVIS tool app launching`, or `disable plugin <installed plugin ID>`.
+
+| What you want | Say or type |
+| --- | --- |
+| Open Bluetooth & devices | `open window settings Bluetooth and Dev` |
+| Find another Windows page | `open Windows settings startup apps` or `list Windows settings` |
+| Change a switch | `turn Bluetooth off` or `set Windows setting Night light to on in Display` |
+| Change a value | `set volume to 35 percent` or `set brightness to 60 percent` |
+| Manage apps and processes | `open Windows app Notepad`, `close Windows app Notepad`, `show background processes`, `suspend process <PID>`, `resume process <PID>`, `end process <PID>` |
+| Pause or resume JARVIS | `JARVIS off` or `JARVIS on` |
+| Quit JARVIS | `shutdown JARVIS`, then confirm |
+| Send a WhatsApp text | `send WhatsApp message to Alex saying I’ll be there at six` |
+
+Windows Settings opens at the requested page when the installed Windows build supports its URI. For an unknown page JARVIS opens Settings home, where you can use Windows search. Switch commands require the exact label of an accessible on/off control and confirmation. Windows manages hardware availability and administrator permissions. If JARVIS cannot identify the switch, it leaves the page open for you. [Microsoft’s Windows Settings page reference](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings)
+
+**Starting again.** Run `install.bat` once to create the **JARVIS** Start menu shortcut. After quitting, select that shortcut or use `start_jarvis.bat`. With Windows Voice Access running, say “Open JARVIS.” Standby keeps the application running so you can resume it with the text box or an active microphone. [Windows Voice Access commands](https://support.microsoft.com/en-us/accessibility/windows/voice-access/use-voice-to-work-with-windows-and-apps)
+
+**WhatsApp setup**
+
+1. Enable **WhatsApp sending** under **Settings → Tool permissions**. Give the full number with a country code, or save a local name once with `save WhatsApp contact Alex as +12025550123`. Replace the example with the intended recipient’s number.
+2. Say or type your send command. JARVIS shows the destination and complete message for approval. With hands-free confirmation enabled, you can say “confirm command” or “cancel command.”
+3. Personal-account sending uses the signed-in **WhatsApp for Windows** app and requires the **Launch installed apps** and **Desktop input** capabilities. Keep WhatsApp in front. JARVIS checks the visible chat number, matching draft, and Send control. When the app exposes only a contact name, uses different control labels, or cannot be verified, finish the draft in WhatsApp.
+4. Business accounts can use **WhatsApp Cloud** instead. Save the sender token under **API Management → WhatsApp Cloud**, set `WHATSAPP_PHONE_NUMBER_ID` in the local `.env`, and restart JARVIS. Set `WHATSAPP_GRAPH_VERSION` to the version assigned to your integration if needed. JARVIS submits plain text and reports acceptance when Meta returns a message ID. Delivery and business messaging eligibility are determined by WhatsApp. [Meta’s text-message API](https://www.postman.com/meta/whatsapp-business-platform/request/8gvd47s/send-text-message)
+
 
 Click the **⚙** header button, then **ALL SETTINGS & FEATURES** to open the categorized settings hub. It groups assistant appearance, AI providers, audio, PC control, system metrics, windows/monitors, permissions, memory, knowledge, projects, tasks, workflows, proactive status, plugins, local models, remote control, security audit, backups and diagnostics.
 

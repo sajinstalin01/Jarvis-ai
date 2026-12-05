@@ -5,6 +5,8 @@ import platform
 import re
 import urllib.parse
 import webbrowser
+from threading import Event, Lock, Thread
+from uuid import uuid4
 
 from PyQt6.QtCore import QThread, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
@@ -32,8 +34,7 @@ except Exception:
 class AppControlManager:
     """Implements JARVIS-level app permissions with explicit action confirmations.
 
-    It does not override Windows privacy controls, inspect private app contents,
-    click Send, press Enter, select a recipient, or place calls automatically.
+    Confirmed WhatsApp sending has its own permission, separate from creating drafts.
     """
 
     def __init__(self, ui):
@@ -42,6 +43,8 @@ class AppControlManager:
         self.voice_confirmation = None
         self._typing_generation = 0
         self._followup_dialog = None
+        self._send_lock = Lock()
+        self._send_cancel = Event()
 
     def _confirm(self, title: str, detail: str) -> bool:
         window = getattr(self.ui, "_win", None)
@@ -55,17 +58,19 @@ class AppControlManager:
             spoken = self.voice_confirmation(title, detail)
             if spoken is not None:
                 return spoken
-        answer = QMessageBox.question(
-            window,
-            str(title),
-            str(detail),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
+        from PyQt6.QtCore import Qt
+        dialog = QMessageBox(window)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setWindowTitle(str(title))
+        dialog.setText(str(detail))
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        answer = dialog.exec()
         return answer == QMessageBox.StandardButton.Yes
 
     def cancel_pending(self):
         self._typing_generation += 1
+        self._send_cancel.set()
         if self._followup_dialog is not None:
             self._followup_dialog.close()
 
@@ -78,6 +83,7 @@ class AppControlManager:
     def _clear_followup(self, dialog):
         if self._followup_dialog is dialog:
             self._followup_dialog = None
+            self._send_cancel.set()
 
     def whatsapp_request(self, text):
         from whatsapp_composer import WhatsAppComposer
@@ -88,6 +94,18 @@ class AppControlManager:
         window = getattr(self.ui, "_win", None)
         if window is None or QThread.currentThread() != window.thread():
             return "Open the JARVIS desktop to use the WhatsApp panel."
+        if command.action == "send":
+            return self._send_whatsapp(command.value, command.message)
+        if command.action == "save_contact":
+            from core.whatsapp_send import save_contact
+            from whatsapp_control import international_number
+            number = international_number(command.message)
+            if not number or not re.fullmatch(r"[\w .’'-]{1,80}", command.value):
+                return "Use a contact name and its full international number."
+            if self._confirm("Save WhatsApp contact", f"Use {number} for {command.value} in JARVIS?"):
+                save_contact(command.value, number)
+                return f"Saved the WhatsApp number for {command.value}."
+            return "Contact change cancelled."
         if not self.permissions.has("app_launch"):
             return "Enable Launch installed apps in JARVIS permissions."
         from whatsapp_composer import WhatsAppComposer
@@ -105,6 +123,7 @@ class AppControlManager:
                 lambda: self.permissions.has("desktop_input") and self.permissions.has("app_launch"),
                 lambda: self.permissions.has("draft_message"),
                 lambda session, contact, message: self._queue_draft_typing(session, "WhatsApp", contact, message),
+                self._send_whatsapp,
             )
             self._show_followup(dialog)
         elif not dialog.isVisible():
@@ -117,11 +136,76 @@ class AppControlManager:
             return dialog.set_draft(command.value)
         if command.action == "chat":
             return dialog.open_selected()
+        if command.action == "send_selected":
+            return dialog.send_selected()
         dialog.contact.setText(command.value)
         status = dialog.search_contact()
         if command.message:
             return status + " " + dialog.set_draft(command.message)
         return status
+
+    def _send_whatsapp(self, contact, message):
+        from core.whatsapp_send import cloud_sender, resolve_recipient, send_cloud, send_desktop
+
+        if not self.permissions.has("whatsapp_send"):
+            return "Enable the WhatsApp sending tool in JARVIS before sending."
+        number = resolve_recipient(contact)
+        if not number:
+            return "Give a number with + and the country code, or say ‘save WhatsApp contact Alex as +…’ first."
+        if not message.strip() or len(message) > 2000 or any(ord(c) < 32 and c not in "\r\n\t" for c in message):
+            return "Enter a WhatsApp message between 1 and 2,000 characters."
+        try:
+            sender = cloud_sender()
+        except ValueError as error:
+            return str(error)
+        def permitted():
+            return self.permissions.has("whatsapp_send") and (sender is not None or (
+                self.permissions.has("desktop_input") and self.permissions.has("app_launch")))
+        if not permitted():
+            return "Enable Launch installed apps and Desktop input to send through WhatsApp for Windows."
+        if not self._send_lock.acquire(blocking=False):
+            return "A WhatsApp send is already in progress."
+        cancel = self._send_cancel = Event()
+        title = "WhatsApp Cloud" if sender else "WhatsApp for Windows"
+        key = "whatsapp-" + uuid4().hex
+        dialog = self._followup_dialog
+        def send():
+            try:
+                def cancelled():
+                    return cancel.is_set() or not permitted()
+                if cancelled():
+                    raise InterruptedError("Send cancelled.")
+                result = send_cloud(sender, number, message) if sender else send_desktop(number, message, cancelled)
+                status = "complete"
+            except InterruptedError:
+                result, status = "Send cancelled before submission.", "cancelled"
+            except (RuntimeError, ValueError, OSError) as error:
+                result, status = str(error), "failed"
+            except Exception:
+                result, status = "WhatsApp could not confirm submission. Check the chat before retrying.", "failed"
+            finally:
+                self._send_lock.release()
+            try:
+                self.ui.task_event(key, title, status, result)
+                self.ui.write_log("WHATSAPP: " + result)
+                if hasattr(dialog, "send_finished"):
+                    dialog.send_finished.emit(result)
+            except RuntimeError:
+                pass  # The user may have closed the desktop while the provider was responding.
+
+        started = False
+        try:
+            if not self._confirm("Send WhatsApp message", f"Send via {title} to {contact.strip()} ({number})?\n\n{message}"):
+                return "Send cancelled."
+            if cancel.is_set() or not permitted():
+                return "Send cancelled before submission."
+            self.ui.task_event(key, title, "running", "Submitting the confirmed message.")
+            Thread(target=send, daemon=True, name="JarvisWhatsAppSend").start()
+            started = True
+            return f"Submitting via {title}. See Current Tasks for the result."
+        finally:
+            if not started:
+                self._send_lock.release()
 
     def _open_whatsapp(self):
         if not self.permissions.has("app_launch"):
@@ -242,8 +326,14 @@ class AppControlManager:
             pass
 
     def _permission_command(self, raw: str):
+        switch = re.fullmatch(r"(enable|disable)\s+(?:the\s+)?(?:jarvis\s+)?(?:tool|feature)\s+(.+)", raw, re.I)
+        state = re.fullmatch(r"(?:turn\s+)?(?:jarvis\s+)?(?:tool|feature)\s+(.+?)\s+(on|off)", raw, re.I)
+        if switch:
+            raw = f"{switch[1]} permission {switch[2]}"
+        elif state:
+            raw = f"{'enable' if state[2].lower() == 'on' else 'disable'} permission {state[1]}"
         p = str(raw or "").strip().casefold()
-        if p in {"permissions", "app permissions", "permission status", "show permissions"}:
+        if p in {"permissions", "app permissions", "permission status", "show permissions", "list tools", "list jarvis tools"}:
             return self.permissions.summary()
 
         match = re.fullmatch(r"(?:grant|allow|enable)\s+permission\s+(.+)", raw, flags=re.I)

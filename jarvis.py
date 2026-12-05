@@ -604,6 +604,7 @@ class JarvisBridge:
         try:
             if self._global_control_hotkeys is not None:
                 self._global_control_hotkeys.close()
+            self.app_control.cancel_pending()
             if self._windows_tools is not None:
                 self._windows_tools.cancel()
             self._watch_timer.stop()
@@ -1035,6 +1036,10 @@ class JarvisBridge:
     def _open_target(self, target, query=None, *, allow_site=True):
         if not target:
             return "Tell JARVIS which app or site to open."
+        from core.windows_settings import settings_target
+        page = settings_target("open " + target) if not query else None
+        if page is not None:
+            return self.pc_operator.settings(page)
         site_url = safe_website_url(target, query) if allow_site else None
         if site_url:
             if not webbrowser.open(site_url):
@@ -1042,8 +1047,6 @@ class JarvisBridge:
             return f"Opening {target}" + (f" and searching for '{query}'." if query else ".")
         if not self.app_control.permissions.has("app_launch"):
             return "App-launch permission is disabled. Enable Launch installed apps in JARVIS permissions."
-        if target.casefold() in {"system settings", "windows settings"}:
-            target = "settings"
         worked, detail = self.app_control.open_known_app(target, search_query=query)
         if worked and is_web_browser(target):
             self._last_browser = target
@@ -1068,6 +1071,11 @@ class JarvisBridge:
     def _dispatch_plan_step(self, step, weather):
         if step.kind in {"app", "search"}:
             query = step.extra if step.kind == "search" else None
+            from core.windows_settings import settings_target
+            page = settings_target("open " + step.value) if step.kind == "app" else None
+            if page is not None:
+                worked, detail = self.pc_operator.open_settings(page)
+                return Result("requested" if worked else "failed", detail)
             url = safe_website_url(step.value, query)
             if url:
                 return (Result("requested", "The browser accepted the address.") if webbrowser.open(url)
@@ -1146,16 +1154,24 @@ class JarvisBridge:
             self.ui.set_state("LISTENING")
 
     def _windows_tools_command(self, body):
+        from core.windows_settings import setting_switch
         raw = body.strip()
         command = raw.casefold().rstrip(" .!?")
         aliases = {
             "windows tools": "input", "open windows tools": "input",
             "task manager": "processes", "open task manager": "processes", "list processes": "processes",
+            "show background apps": "processes", "list background apps": "processes",
+            "show background processes": "processes", "list background processes": "processes",
+            "windows settings catalog": "settings", "list windows settings": "settings",
+            "show windows settings pages": "settings",
+            "manage jarvis tools": "tools", "tool settings": "tools",
             "device manager": "hardware", "open device manager": "hardware", "list hardware devices": "hardware",
             "internet speed": "network", "check internet speed": "network", "check my internet speed": "network",
             "open on-screen keyboard": "input", "open on screen keyboard": "input", "pc keyboard show": "input",
         }
-        match = re.fullmatch(r"pc tools(?: (input|processes|hardware|clock|network))?", command)
+        match = re.fullmatch(r"pc tools(?: (input|processes|hardware|clock|network|settings|tools))?", command)
+        switch = setting_switch(raw)
+        process = re.fullmatch(r"(end|terminate|suspend|pause|resume)\s+(?:(?:the|background)\s+)*(?:process|pid)\s+(?:pid\s+)?(.+)", raw, re.I)
         clock = re.fullmatch(r"(?:pc clock set|set (?:the )?(?:windows |system )?clock to)\s+(.+)", raw, re.I)
         typing = re.fullmatch(r"(?:pc keyboard background|type in background)\s+([^|]+)\|\s*(.+)", raw, re.I)
         page = (match[1] or "input") if match else aliases.get(command)
@@ -1163,6 +1179,10 @@ class JarvisBridge:
             page = "clock"
         if typing:
             page = "input"
+        if switch:
+            page = "settings"
+        if process:
+            page = "processes"
         if page is None:
             return None
         if self._windows_tools is None:
@@ -1171,7 +1191,14 @@ class JarvisBridge:
                                                       self._report_started, self.ui.task_event,
                                                       lambda: self._commands_paused)
         panel = self._windows_tools
-        panel.open_page(page)
+        panel.open_page(page, load_inventory=not (process or "background" in command))
+        if process:
+            action = {"terminate": "End", "pause": "Suspend"}.get(process[1].lower(), process[1].title())
+            return panel.request_process(action, process[2].strip())
+        if switch:
+            return panel.change_switch(*switch)
+        if page == "processes" and "background" in command:
+            return panel.show_processes("Background")
         if clock:
             from core.windows_tools import parse_clock
             try:
@@ -1196,6 +1223,24 @@ class JarvisBridge:
             return
         assistant = self.ui._win._assistant_name
         body = request_body(prompt, assistant)
+        # Match the assistant name before wake-prefix stripping can turn this into a PC power command.
+        name = rf"(?:jarvis|{re.escape(assistant)})"
+        phrase = prompt.casefold().strip(" .!?")
+        if (body.casefold().strip(" .!?") in {"shutdown", "shut down"}
+                or re.fullmatch(rf"(?:hey\s+)?{name}[, :]+(?:shutdown|shut down|quit|exit)", phrase, re.I)
+                or re.fullmatch(rf"(?:shutdown|shut down|quit|exit|close)\s+{name}", body, re.I)):
+            if self.app_control._confirm("Quit JARVIS", "Close the assistant and stop its microphone and background tasks?"):
+                from PyQt6.QtCore import QTimer
+                QTimer.singleShot(0, QApplication.instance().quit)
+            return False
+        if (re.fullmatch(rf"(?:hey\s+)?{name}[, :]+(?:on|off|standby)", phrase, re.I)
+                or re.fullmatch(rf"(?:turn|switch)\s+{name}\s+(?:on|off)", body, re.I)
+                or re.fullmatch(rf"(?:turn|switch)\s+(?:on|off)\s+{name}", body, re.I)):
+            enabled = "on" in re.findall(r"\w+", phrase)
+            self._apply_command_control("resume" if enabled else "pause")
+            if enabled:
+                self._remote_action_on_ui("dashboard")
+            return False
         routed = normalize_natural_command(prompt, assistant=assistant)
         if action := control_action(routed or body):
             self._apply_command_control(action)
@@ -1211,6 +1256,10 @@ class JarvisBridge:
             return False
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
+            return False
+        whatsapp = self.app_control.whatsapp_request(body)
+        if whatsapp and whatsapp.action in {"send", "send_selected", "save_contact"}:
+            self._log_answer(self.app_control.run_whatsapp(whatsapp))
             return False
         if windows_tool := self._windows_tools_command(body):
             self.ui.write_log("WINDOWS: " + windows_tool)
@@ -1283,7 +1332,6 @@ class JarvisBridge:
         request = self._next_task()
         task_state = "complete"
         try:
-            whatsapp = self.app_control.whatsapp_request(body)
             try:
                 steps = () if whatsapp else plan_request(body, browser=self._last_browser)
             except ValueError as error:

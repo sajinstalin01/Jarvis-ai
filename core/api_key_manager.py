@@ -20,6 +20,7 @@ ENV_FILE = ROOT / ".env"
 _CONFIG_LOCK = RLock()
 
 PROVIDERS = {
+    "whatsapp": {"title": "WhatsApp Cloud", "env": "WHATSAPP_ACCESS_TOKEN", "legacy": ()},
     "groq": {"title": "Groq", "env": "GROQ_API_KEY", "legacy": ("groq_api_key", "groq")},
     "gemini": {"title": "Gemini", "env": "GEMINI_API_KEY", "legacy": ("gemini_api_key", "gemini")},
     "openai": {"title": "OpenAI", "env": "OPENAI_API_KEY", "legacy": ("openai_api_key",)},
@@ -30,7 +31,7 @@ PROVIDERS = {
 ALIASES = {
     "google": "gemini", "google gemini": "gemini", "genai": "gemini",
 }
-_KEY_VARIABLE = re.compile(r"(?:GROQ|GEMINI|GOOGLE|OPENAI|ELEVENLABS)_API_KEY(?:S|_\d+)?$", re.I)
+_KEY_VARIABLE = re.compile(r"(?:(?:GROQ|GEMINI|GOOGLE|OPENAI|ELEVENLABS|OPENWEATHER|WEATHERAPI)_API_KEY|WHATSAPP_ACCESS_TOKEN)(?:S|_\d+)?$", re.I)
 
 
 def read_environment_file(path: Path) -> dict[str, str]:
@@ -311,6 +312,9 @@ def probe_api_key(provider: str, key: str, *, timeout: float = 12.0,
                 return {"provider": title, "key": mask_api_key(key), "status": exc.status, "detail": str(exc)}
             return {"provider": title, "key": mask_api_key(key), "status": "VALID",
                     "detail": "Voice catalog access verified. Test the selected voice in Engine & Voice."}
+        elif name == "whatsapp":
+            from core.whatsapp_send import check_cloud_key
+            check_cloud_key(key, timeout)
         elif name == "openweather":
             from openweather import probe_weather_key
             probe_weather_key(key, timeout)

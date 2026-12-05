@@ -75,6 +75,10 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
     raw = request_body(text, assistant)
     if not raw:
         return None
+    from core.windows_settings import settings_target
+    page = settings_target(raw)
+    if page is not None and not is_compound_app_request(raw):
+        return "pc settings " + page
     if parse_app_followup(raw) or is_compound_app_request(raw):
         return None
     p = raw.casefold().strip(" .!?")
@@ -135,6 +139,8 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
         "what apps are running": "app running",
         "show running apps": "app running",
         "list running apps": "app running",
+        "show running windows apps": "app running",
+        "list running windows apps": "app running",
         "show open apps": "app running",
         "list open apps": "app running",
         "show me the apps that are open": "app running",
@@ -169,6 +175,11 @@ def normalize_natural_command(text: str, *, assistant="JARVIS") -> str | None:
     if p in direct:
         return direct[p]
     sentence = raw.rstrip(" .!?")
+    match = re.fullmatch(r"(open|launch|start|close|quit|exit|stop)\s+(?:the\s+)?windows\s+(?:app|application|program)\s+(.+)", sentence, re.I)
+    if match:
+        target = app_target(match[2])
+        verb = "app launch " if match[1].lower() in {"open", "launch", "start"} else "app window close "
+        return verb + target if target else None
     match = re.fullmatch(r"open (?:my |the )?(.+?) project", sentence, re.I)
     if match:
         return f"project open {match[1]}"

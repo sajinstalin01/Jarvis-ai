@@ -27,6 +27,19 @@ def _unquote(value):
 def parse_whatsapp_command(text, active=False):
     """Recognize explicit WhatsApp requests and follow-ups in an open composer."""
     raw = text.strip()
+    separator = r"(?:\s*[:|]\s*|\s+(?:saying|that says|with (?:the )?message)\s+)"
+    for pattern in (
+        rf"(?:open\s+{_WHATSAPP}\s+and\s+)?send\s+(?:a\s+)?(?:{_WHATSAPP}\s+)?message\s+to\s+(.+?)\s+(?:on|via)\s+{_WHATSAPP}{separator}(.+)",
+        rf"(?:send\s+(?:a\s+)?{_WHATSAPP}\s+message\s+to|{_WHATSAPP}\s+send(?:\s+to)?|open\s+{_WHATSAPP}\s+and\s+send\s+(?:a\s+)?message\s+to)\s+(.+?){separator}(.+)",
+    ):
+        match = re.fullmatch(pattern, raw, re.I | re.S)
+        if match:
+            return WhatsAppCommand("send", _unquote(match[1]), _unquote(match[2]))
+    match = re.fullmatch(rf"save\s+{_WHATSAPP}\s+contact\s+(.+?)\s+as\s+(.+)", raw, re.I)
+    if match:
+        return WhatsAppCommand("save_contact", _unquote(match[1]), match[2])
+    if active and re.fullmatch(r"send (?:this|the selected) whatsapp message[.!]?", raw, re.I):
+        return WhatsAppCommand("send_selected")
     opening = re.fullmatch(r"(?:app launch|open|launch|start|bring up|pull up)\s+(?:the\s+)?(.+?)\s*[.!]?", raw, re.I)
     if opening and re.fullmatch(rf"{_WHATSAPP}(?:\s+app)?", _unquote(opening[1]), re.I):
         return WhatsAppCommand("open")

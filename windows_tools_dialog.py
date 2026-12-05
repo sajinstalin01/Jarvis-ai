@@ -6,7 +6,7 @@ from threading import Event, Thread
 import psutil
 from PyQt6.QtCore import QDateTime, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QDateTimeEdit, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QAbstractItemView, QComboBox, QDateTimeEdit, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -38,6 +38,8 @@ class WindowsToolsDialog(QDialog):
                             tools.device_rows, ("Enable", "Disable"))
         self._clock_tab()
         self._network_tab()
+        self._settings_tab()
+        self._tools_tab()
         self._feedback = QLabel()
         self._feedback.setTextFormat(Qt.TextFormat.PlainText)
         self._feedback.setWordWrap(True)
@@ -68,11 +70,75 @@ class WindowsToolsDialog(QDialog):
         self._feedback.setText(text)
         return text
 
-    def open_page(self, page):
-        self._tabs.setCurrentWidget(self._pages[page])
+    def open_page(self, page, *, load_inventory=True):
+        self._tabs.blockSignals(True)
+        try:
+            self._tabs.setCurrentWidget(self._pages[page])
+        finally:
+            self._tabs.blockSignals(False)
         self.show()
         self.raise_()
-        self._load_inventory()
+        if page == "tools":
+            self._refresh_capability()
+        if load_inventory:
+            self._load_inventory()
+
+    def _settings_tab(self):
+        from core.windows_settings import ALIASES, PAGE_IDS
+
+        layout = self._page("Settings")
+        form = QFormLayout()
+        self.setting_page = QComboBox()
+        self.setting_page.setEditable(True)
+        self.setting_page.addItems(["home", *sorted((set(ALIASES) | PAGE_IDS) - {"home"})])
+        form.addRow("Windows Settings page", self.setting_page)
+        self.setting_name = QLineEdit()
+        self.setting_name.setPlaceholderText("Exact switch label in Windows Settings")
+        form.addRow("Switch", self.setting_name)
+        layout.addLayout(form)
+        self._buttons(layout, ("Open page", lambda: self._status(self.operator.settings(self.setting_page.currentText()))),
+                      ("Turn on", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.text(), True)),
+                      ("Turn off", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.text(), False)))
+        layout.addStretch()
+
+    def _tools_tab(self):
+        from app_permissions import PERMISSION_INFO
+        layout = self._page("Tools")
+        self.capability = QComboBox()
+        for key, info in PERMISSION_INFO.items():
+            self.capability.addItem(info["label"], key)
+        layout.addWidget(self.capability)
+        detail = QLabel()
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        def refresh():
+            key = self.capability.currentData()
+            state = "On" if self.manager.permissions.has(key) else "Off"
+            detail.setText(f"{state} · {PERMISSION_INFO[key]['description']}")
+        def switch(enabled):
+            verb = "enable" if enabled else "disable"
+            self._status(self.manager.handle_command(f"{verb} permission {self.capability.currentData()}"))
+            refresh()
+        self.capability.currentIndexChanged.connect(refresh)
+        self._tabs.currentChanged.connect(lambda _: refresh() if self._tabs.currentWidget() is self._pages["tools"] else None)
+        self._refresh_capability = refresh
+        self._buttons(layout, ("Enable tool", lambda: switch(True)), ("Disable tool", lambda: switch(False)))
+        layout.addStretch()
+        refresh()
+
+    def change_switch(self, page, name, enabled):
+        from core.windows_settings import page_id
+
+        slug = page_id(page)
+        if not slug or not name.strip() or len(name) > 120:
+            return self._status("Choose a known page and enter the switch label displayed by Windows.")
+        self.setting_page.setCurrentText(page)
+        self.setting_name.setText(name)
+        action = "on" if enabled else "off"
+        if self._approve("system_settings", "Change Windows setting", f"Turn {name} {action} on the {page} page?"):
+            return self._run(f"Set {name} {action}", lambda stop: tools.set_windows_switch(
+                slug, name, enabled, lambda: stop() or not self.manager.permissions.has("system_settings")))
+        return self._feedback.text()
 
     def _load_inventory(self):
         key = self._tabs.tabText(self._tabs.currentIndex()).casefold()
@@ -216,8 +282,37 @@ class WindowsToolsDialog(QDialog):
                                               for col in range(table.columnCount())))
 
     def _refresh(self, key):
+        if key == "processes" and not self.manager.permissions.has("app_list"):
+            self._inventory[key][0].setRowCount(0)
+            return self._status("Enable Read Apps in JARVIS permissions to list processes.")
         _, reader, _ = self._inventory[key]
         self._run(f"List {key}", lambda _: reader(), partial(self._populate, key))
+
+    def show_processes(self, group=""):
+        _, _, search = self._inventory["processes"]
+        search.setText(group)
+        self._refresh("processes")
+        return self._feedback.text()
+
+    def request_process(self, action, target):
+        if not self.manager.permissions.has("app_list"):
+            return self._status("Enable Read Apps in JARVIS permissions to look up processes.")
+        if not self.manager.permissions.has("process_control"):
+            return self._status("Enable the process control tool in JARVIS first.")
+        def select(row):
+            self._apply_process(row, action)
+            return self._feedback.text()
+        return self._run("Identify process", lambda _: tools.find_process(tools.process_rows(), target), select)
+
+    def _apply_process(self, row, action):
+        detail = f"{action} {row.name} (PID {row.pid})? Save any open work first."
+        if self._approve("process_control", action, detail):
+            def apply(stop):
+                if stop() or not self.manager.permissions.has("process_control"):
+                    raise InterruptedError("Process control cancelled.")
+                return tools.process_action(row, action)
+            return self._run(f"{action} {row.name}", apply)
+        return self._feedback.text()
 
     def _populate(self, key, rows):
         table, _, filter_field = self._inventory[key]
@@ -240,8 +335,7 @@ class WindowsToolsDialog(QDialog):
             return self._status("Select a row first.")
         row = selection[0].data(Qt.ItemDataRole.UserRole)
         if key == "processes":
-            detail = f"{action} {row.name} (PID {row.pid})? Save any open work first."
-            operation = partial(tools.process_action, row, action)
+            return self._apply_process(row, action)
         else:
             detail = f"{action} {row.name}?\n\n{row.identifier}\n\nThis may affect connected apps or devices."
             operation = partial(tools.change_device, row, action == "Enable")
@@ -335,7 +429,12 @@ class WindowsToolsDialog(QDialog):
         _, key, title, present = self._work
         self._work = None
         cancelled = stop.is_set()
-        state = "complete" if ok else "cancelled" if cancelled else "failed"
-        feedback = present(result) if ok else str(result)
+        if cancelled and ok and not isinstance(result, str):
+            # A cancelled inventory lookup must never schedule a follow-up mutation.
+            state, feedback = "cancelled", "Request cancelled."
+        elif ok:
+            state, feedback = "complete", present(result)
+        else:
+            state, feedback = ("cancelled" if cancelled else "failed"), str(result)
         self._status(feedback)
         self.task_finished(key, title, state, feedback)

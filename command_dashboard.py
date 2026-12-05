@@ -774,6 +774,7 @@ class CommandDashboard(QWidget):
                      ("Check connections", "pulse", self.check_providers),
                      ("Set provider and model", "settings", win._open_providers)),
             "settings": (("Theme Collection", "grid", self.open_theme_gallery),
+                         ("Tool permissions", "key", lambda: self.command("manage jarvis tools", show_chat=False)),
                          ("HUD appearance", "reactor", self.open_preferences),
                          ("All JARVIS settings", "settings", win._open_settings_hub),
                          ("Name and identity", "chat", win._open_customize),
@@ -788,6 +789,8 @@ class CommandDashboard(QWidget):
                 ("Desktop preferences", "settings", win._open_desktop_preferences),
             ),
             "pc": (
+                ("Windows Settings catalog", "settings", lambda: self.command("list windows settings", show_chat=False)),
+                ("Background processes", "pc", lambda: self.command("show background processes", show_chat=False)),
                 ("Volume", "pulse", lambda: self._adjust("volume")),
                 ("Brightness", "settings", lambda: self._adjust("brightness")),
                 ("Mouse and keyboard", "pc", lambda: self.command("pc tools input", show_chat=False)),

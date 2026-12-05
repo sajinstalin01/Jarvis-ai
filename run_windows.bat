@@ -23,7 +23,11 @@ if errorlevel 1 if /i "%~1"=="--install-only" exit /b 1
 if errorlevel 1 echo Warning: dependency installation failed; check the output above.
 
 if not exist .env if exist .env.example copy .env.example .env
-if /i "%~1"=="--install-only" exit /b 0
+if /i "%~1"=="--install-only" (
+  powershell.exe -NoProfile -NonInteractive -Command "$root = (Get-Location).Path; $menu = [Environment]::GetFolderPath('Programs'); $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'JARVIS.lnk')); $link.TargetPath = Join-Path $root '.venv\Scripts\pythonw.exe'; $link.Arguments = [char]34 + (Join-Path $root 'jarvis.py') + [char]34; $link.WorkingDirectory = $root; $link.IconLocation = Join-Path $root 'assets\jarvis.ico'; $link.Save()"
+  if errorlevel 1 exit /b 1
+  exit /b 0
+)
 
 if exist .git (
   echo.

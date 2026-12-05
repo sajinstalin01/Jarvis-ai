@@ -9,8 +9,9 @@ from whatsapp_control import fill_desktop_search, international_number
 
 class WhatsAppComposer(QDialog):
     search_finished = pyqtSignal(object, str)
+    send_finished = pyqtSignal(str)
 
-    def __init__(self, owner, open_app, open_chat, can_search, can_draft, type_draft):
+    def __init__(self, owner, open_app, open_chat, can_search, can_draft, type_draft, send_message=None):
         super().__init__(owner)
         self.setWindowTitle("WhatsApp · Search and draft")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -20,6 +21,8 @@ class WhatsAppComposer(QDialog):
         self.can_search = can_search
         self.can_draft = can_draft
         self.type_draft = type_draft
+        self.send_message = send_message
+        self.send_finished.connect(self.set_feedback)
         self._search_cancel = Event()
         self.finished.connect(lambda _: self._search_cancel.set())
         self.search_finished.connect(self._search_complete)
@@ -53,6 +56,11 @@ class WhatsAppComposer(QDialog):
                 button.clicked.connect(callback)
                 row.addWidget(button)
             layout.addLayout(row)
+        if send_message:
+            send = QPushButton("Confirm and send")
+            send.setAutoDefault(False)
+            send.clicked.connect(self.send_selected)
+            layout.addWidget(send)
         self.feedback = QLabel()
         self.feedback.setTextFormat(Qt.TextFormat.PlainText)
         self.feedback.setWordWrap(True)
@@ -115,6 +123,9 @@ class WhatsAppComposer(QDialog):
         if error or not message.strip():
             return self.set_feedback(error or "Enter a message first.")
         return self.set_feedback(self.type_draft(self, self.contact.text().strip(), message))
+
+    def send_selected(self):
+        return self.set_feedback(self.send_message(self.contact.text(), self.message.toPlainText()))
 
     def search_contact(self):
         query = self.contact.text().strip()
