@@ -450,6 +450,7 @@ class HudCanvas(QWidget):
         except Exception:
             self.hud_style = "core"
         self._core_phase = 0.0
+        self._core_shape = "text"
         self._accent = '#00E5FF'
         self._particles = 12
         self._frames = {}
@@ -688,7 +689,8 @@ class HudCanvas(QWidget):
         if self.hud_style != "face" or self._avatar is None:
             lane = 'output' if self.state == 'SPEAKING' else 'input' if self.state == 'LISTENING' else ''
             upscale = self._render_scale < 1.0
-            key = (self.size(), self._render_scale, self.state, self._accent, self._assistant_name, self._particles)
+            key = (self.size(), self._render_scale, self.state, self._accent, self._assistant_name,
+                   self._particles, self._core_shape)
             if self._reactor_frame.isNull() or getattr(self, "_reactor_key", None) != key:
                 width = max(1, int(self.width() * self._render_scale))
                 height = max(1, int(self.height() * self._render_scale))
@@ -696,7 +698,8 @@ class HudCanvas(QWidget):
                 self._reactor_frame.fill(Qt.GlobalColor.transparent)
                 reactor = QPainter(self._reactor_frame)
                 paint_reactor(reactor, width, height, self.state, self._core_phase, self._amp_disp,
-                              self._assistant_name, self._accent, self._frames.get(lane), self._particles)
+                              self._assistant_name, self._accent, self._frames.get(lane), self._particles,
+                              core=self._core_shape)
                 reactor.end()
                 self._reactor_key = key
             if upscale:

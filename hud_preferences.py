@@ -9,18 +9,10 @@ from PyQt6.QtWidgets import (
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from hud_themes import THEMES
 from memory.config_manager import get_state, save_all
 from startup_greeting import DEFAULT_TEMPLATES, ENGINES, named_zone
 
-THEMES = {
-    "advanced": ("Advanced Holographic HUD", "#00E5FF", "#02060D"),
-    "classic": ("Classic JARVIS UI", "#78D5ED", "#080E16"),
-    "red": ("Iron Red HUD", "#FF304F", "#14070C"),
-    "blue": ("Cyber Blue HUD", "#009DFF", "#020B19"),
-    "purple": ("Purple Neural HUD", "#A855F7", "#10071A"),
-    "minimal": ("Minimal Professional UI", "#80EFFF", "#102030"),
-    "custom": ("Custom User Theme", "#00E5FF", "#02060D"),
-}
 QUALITY = {
     "Ultra": (60, 28), "High": (60, 16), "Balanced": (30, 12),
     "Low": (24, 5), "Performance": (15, 0), "Static": (0, 0),
@@ -67,8 +59,8 @@ class HudPreferences:
     def colours(self):
         if self.theme == "custom":
             return self.accent, self.background
-        _, accent, background = THEMES[self.theme]
-        return accent, background
+        theme = THEMES[self.theme]
+        return theme.accent, theme.background
 
     @property
     def animation(self):
@@ -135,7 +127,7 @@ class HudSettings(QDialog):
             self.options[key] = read
             self.form.addRow(title, widget)
 
-        for key, title, choices in (("theme", "Interface", [(k, v[0]) for k, v in THEMES.items()]),
+        for key, title, choices in (("theme", "Interface", [(k, v.name) for k, v in THEMES.items()]),
                                     ("quality", "Animation quality", [(k, k) for k in QUALITY]),
                                     ("startup_engine", "Startup speech engine", list(ENGINES.items())),
                                     ("weather_provider", "Weather provider", list(WEATHER_PROVIDERS.items()))):

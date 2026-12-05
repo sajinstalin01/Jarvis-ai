@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlite3 import DatabaseError
 
 from PyQt6.QtCore import QSignalBlocker, QTimer
-from PyQt6.QtGui import QTextDocument
+from PyQt6.QtGui import QColor, QTextDocument
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
     QTextBrowser, QVBoxLayout, QWidget,
@@ -48,15 +48,26 @@ class ChatWorkspace(QWidget):
         layout.addWidget(self.query)
         self.transcript = ChatTranscript()
         self.transcript.setOpenExternalLinks(False)
-        self.transcript.setStyleSheet("background:#061725;color:#F0F8FF;border:1px solid #15556D")
-        self.transcript.document().setDefaultStyleSheet(
-            "p, li, td, blockquote { color:#F0F8FF; } pre, code { color:#B5E9FF; } a { color:#80EFFF; }"
-        )
+        self.apply_theme("#061725", "#80EFFF")
         layout.addWidget(self.transcript, 1)
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self._render)
         self.reload()
+
+    def apply_theme(self, surface, accent):
+        panel = QColor(surface)
+        edge = QColor(accent)
+        self._speaker_colour = edge.lighter(145).name()
+        self._bubble_colours = (panel.lighter(175).name(), panel.lighter(128).name())
+        self.transcript.setStyleSheet(
+            f"background:{panel.name()};color:#F0F8FF;border:1px solid {edge.darker(250).name()}"
+        )
+        self.transcript.document().setDefaultStyleSheet(
+            "p, li, td, blockquote { color:#F0F8FF; } pre, code { color:#DAE9FA; } "
+            f"a {{ color:{self._speaker_colour}; }}"
+        )
+        self._render()
 
     def attach_store(self, store):
         self.store = store
@@ -175,11 +186,11 @@ class ChatWorkspace(QWidget):
         for row in rows:
             is_user = row["speaker"].upper() in {"BOSS", "USER", "YOU"}
             speaker = "You" if is_user else escape(self.window._assistant_name)
-            background = "#10364A" if is_user else "#0B2437"
+            background = self._bubble_colours[0 if is_user else 1]
             align = "right" if is_user else "left"
             content = self._markdown(row["content"])
             parts.append(f'<table width="88%" align="{align}" bgcolor="{background}" cellpadding="8">'
-                         f'<tr><td style="color:#80EFFF;font-weight:600">{speaker}</td></tr>'
+                         f'<tr><td style="color:{self._speaker_colour};font-weight:600">{speaker}</td></tr>'
                          f'<tr><td style="color:#F0F8FF">{content}</td></tr></table><p></p>')
         self.transcript.setHtml('<body style="color:#F0F8FF">' + "".join(parts) + "</body>")
         self.transcript.verticalScrollBar().setValue(self.transcript.verticalScrollBar().maximum())

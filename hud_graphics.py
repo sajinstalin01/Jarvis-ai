@@ -17,12 +17,12 @@ SOFT = "#B7D3E3"
 CYAN = "#00E5FF"
 LINE = "#1b6078"
 RED = "#FF304F"
-_PANEL_STYLE = (CYAN, 87, 65, False)
+_PANEL_STYLE = (CYAN, 87, 65, "#071B2A", 13)
 
 
-def style_panels(accent, opacity, glow, flat=False):
+def style_panels(accent, opacity, glow, surface, corner):
     global _PANEL_STYLE
-    _PANEL_STYLE = (accent, opacity, glow, flat)
+    _PANEL_STYLE = (accent, opacity, glow, surface, corner)
 STATE_COLOURS = {
     "READY": CYAN, "LISTENING": "#48eaff", "THINKING": "#a291ff",
     "PROCESSING": "#a291ff", "SPEAKING": "#50f3cb", "PAUSED": "#ffbc63",
@@ -78,28 +78,30 @@ class Panel(QFrame):
         rect = QRectF(self.rect()).adjusted(1.5, 1.5, -2, -2)
         if rect.isEmpty():
             return
-        accent, opacity, glow, flat = _PANEL_STYLE
-        path = chamfer(rect, 3 if flat else 13)
+        accent, opacity, glow, surface, corner = _PANEL_STYLE
+        path = chamfer(rect, corner)
         alpha = round(opacity * 2.55)
         fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        fill.setColorAt(0, QColor(6, 23, 37, alpha))
-        fill.setColorAt(.50, QColor(3, 19, 34, min(255, alpha + 9)))
-        fill.setColorAt(1, QColor(4, 18, 29, alpha))
+        material = QColor(surface)
+        fill.setColorAt(0, tint(material.lighter(124), alpha))
+        fill.setColorAt(.50, tint(material, min(255, alpha + 9)))
+        fill.setColorAt(1, tint(material.darker(139), alpha))
         border = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        border.setColorAt(0, QColor(accent if self.emphasis else "#2990ad"))
-        border.setColorAt(.52, QColor("#164254"))
-        border.setColorAt(.83, QColor("#203d53"))
-        border.setColorAt(1, QColor(RED if self.emphasis else "#1a7190"))
+        edge = QColor(accent)
+        border.setColorAt(0, edge if self.emphasis else tint(edge, 164))
+        border.setColorAt(.52, edge.darker(320))
+        border.setColorAt(.83, edge.darker(235))
+        border.setColorAt(1, tint(edge, 220 if self.emphasis else 138))
         p.fillPath(path, fill)
-        if self.emphasis and not flat and glow:
+        if self.emphasis and corner > 4 and glow:
             p.setPen(QPen(tint(accent, round(glow * .56)), 4))
             p.drawPath(path)
         p.setPen(QPen(border, 1.15))
         p.drawPath(path)
-        p.setPen(stroke("#3696b4", 1.1))
+        p.setPen(stroke(tint(accent, 158), 1.1))
         p.drawLine(QPointF(rect.left() + 14, rect.top()), QPointF(rect.left() + 44, rect.top()))
         if self.emphasis:
-            p.setPen(stroke(tint(RED, 160), 1.4))
+            p.setPen(stroke(tint(accent, 205), 1.4))
             p.drawLine(QPointF(rect.right() - 34, rect.bottom()), QPointF(rect.right() - 13, rect.bottom()))
 
 
@@ -110,7 +112,14 @@ class Gauge(QWidget):
         self.colour = colour
         self.value = None
         self.display = None
+        self._bars = False
         self.setMinimumSize(52, 68)
+
+    def set_bar_style(self, bars):
+        self._bars = bars
+        self.setMinimumHeight(29 if bars else 68)
+        self.setMaximumHeight(32 if bars else 16777215)
+        self.update()
 
     def set_value(self, value):
         value = max(0, min(100, value)) if value is not None and value >= 0 else None
@@ -134,6 +143,23 @@ class Gauge(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._bars:
+            value = f"{self.display:.0f}%" if self.display is not None else "N/A"
+            area = QRectF(1, 0, self.width() - 2, 18)
+            p.setFont(font(9, True))
+            p.setPen(QColor(TEXT))
+            p.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.name)
+            p.drawText(area, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, value)
+            p.setPen(Qt.PenStyle.NoPen)
+            track = QRectF(1, 21, self.width() - 2, 5)
+            p.setBrush(tint(self.colour, 44))
+            p.drawRoundedRect(track, 2.5, 2.5)
+            if self.display:
+                colour = RED if self.display >= 94 else "#FFC107" if self.display >= 82 else self.colour
+                p.setBrush(QColor(colour))
+                track.setWidth(track.width() * self.display / 100)
+                p.drawRoundedRect(track, 2.5, 2.5)
+            return
         radius = min(self.width() - 11, self.height() - 15) / 2
         center = QPointF(self.width() / 2, self.height() / 2)
         ring = QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius)
@@ -332,10 +358,40 @@ def reactor_geometry(width, height):
     return radius, center_y, microphone_y
 
 
-def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN, frame=None, particles=12):
+def paint_core_emblem(p, shape, light, heartbeat=0):
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if shape == "lens":
+        for index in range(3):
+            p.save()
+            p.rotate(60 * index)
+            p.setPen(stroke(tint(light, 215 - index * 24), 2))
+            p.drawEllipse(QRectF(-62, -25, 124, 50))
+            p.restore()
+        p.setPen(stroke("#F4F1FF", 2))
+        p.setBrush(tint(light, 127 + heartbeat))
+        p.drawEllipse(_circle(13))
+        return
+
+    points = 3 if shape == "triangle" else 6
+    start = -90 if shape == "triangle" else 30
+    for radius, opacity, weight in ((75, 68, 10), (73, 225, 2.5), (58, 230, 3)):
+        polygon = QPolygonF([_point(radius, start + (360 / points) * i) for i in range(points)])
+        fill = QLinearGradient(0, -radius, 0, radius)
+        fill.setColorAt(0, tint(light, 62))
+        fill.setColorAt(.45, tint(light, 170 + heartbeat))
+        fill.setColorAt(1, tint(light, 22))
+        p.setBrush(fill if radius == 58 else Qt.BrushStyle.NoBrush)
+        p.setPen(stroke(tint(light, opacity), weight))
+        p.drawPolygon(polygon)
+    p.setBrush(tint("#F2FAFF", 218))
+    p.setPen(stroke(tint(light, 202), 1.1))
+    p.drawPolygon(QPolygonF([_point(35, start + (360 / points) * i) for i in range(points)]))
+
+
+def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN, frame=None, particles=12, *, core="text"):
     """Paint the instrument at a normalized scale, including a live waveform."""
     state = state if state in STATE_COLOURS else "READY"
-    active = STATE_COLOURS[state] if state != "READY" else accent
+    active = accent if state in {"READY", "LISTENING", "INITIALISING"} else STATE_COLOURS[state]
     audio = max(0.0, min(1.0, audio))
     r, center_y, _ = reactor_geometry(width, height)
     if r <= 4:
@@ -369,8 +425,8 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN, fram
         _arc(p, 198, start + phase * 9, 52, tint(active, 58), 4)
         _arc(p, 198, start + phase * 9, 52, tint(active, 175), 1.35)
     for start in (62, 237):
-        _arc(p, 181, start - phase * 14, 42, "#60dfff", 3.2)
-        _arc(p, 185, start - phase * 14, 48, "#176b90", .9)
+        _arc(p, 181, start - phase * 14, 42, tint(active, 225), 3.2)
+        _arc(p, 185, start - phase * 14, 48, tint(active, 110), .9)
 
     beam_angle = (phase * 49 + 30) % 360
     for index in range(12):
@@ -442,16 +498,22 @@ def paint_reactor(p, width, height, state, phase, audio, name, accent=CYAN, fram
         p.drawLine(QPointF(x, -7), QPointF(x, 8))
 
     center_label = (name or "JARVIS").strip().upper()[:17]
-    center_font = font(29 if len(center_label) <= 8 else 18, True)
-    center_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
-    p.setFont(center_font)
-    p.setPen(tint(active, 120))
-    p.drawText(QRectF(-98, -27, 196, 49).translated(0, 2), Qt.AlignmentFlag.AlignCenter, center_label)
-    p.setPen(QColor("#e7f9ff"))
-    p.drawText(QRectF(-98, -27, 196, 49), Qt.AlignmentFlag.AlignCenter, center_label)
-    p.setFont(font(9.3, True, "Consolas"))
-    p.setPen(QColor(active))
-    p.drawText(QRectF(-86, 23, 172, 20), Qt.AlignmentFlag.AlignCenter, "AI  ·  " + state)
+    if core == "text":
+        center_font = font(29 if len(center_label) <= 8 else 18, True)
+        center_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+        p.setFont(center_font)
+        p.setPen(tint(active, 120))
+        p.drawText(QRectF(-98, -25, 196, 49), Qt.AlignmentFlag.AlignCenter, center_label)
+        p.setPen(QColor("#e7f9ff"))
+        p.drawText(QRectF(-98, -27, 196, 49), Qt.AlignmentFlag.AlignCenter, center_label)
+        p.setFont(font(9.3, True, "Consolas"))
+        p.setPen(QColor(active))
+        p.drawText(QRectF(-86, 23, 172, 20), Qt.AlignmentFlag.AlignCenter, "AI  ·  " + state)
+    else:
+        paint_core_emblem(p, core, active, heartbeat)
+        p.setFont(font(23 if len(center_label) <= 10 else 15, True))
+        p.setPen(QColor("#F0F8FF"))
+        p.drawText(QRectF(-112, 176, 224, 43), Qt.AlignmentFlag.AlignCenter, center_label)
 
     # Separate waveform wings use the same actual amplitude as the reactor.
     y = 245

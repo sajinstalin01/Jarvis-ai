@@ -136,10 +136,10 @@ class Scenery:
         self._cache[name] = layer
         return layer
 
-    def paint(self, painter, area, settings, phase, particles):
+    def paint(self, painter, area, settings, phase, particles, *, draw_holograms=True):
         w, h = area.width(), area.height()
         accent, _ = settings.colours
-        if settings.theme in {"minimal", "classic"}:
+        if not draw_holograms or settings.theme in {"minimal", "classic"}:
             return
         if settings.helmet and self.helmet.isValid():
             size = QSize(round(w * .25), round(w * .29))

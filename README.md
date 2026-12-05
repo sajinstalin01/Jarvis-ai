@@ -4,6 +4,8 @@
 
 The [Holographic HUD guide](docs/HOLOGRAPHIC_HUD.md) covers Windows setup, themes, voice, credentials, and the files behind the dashboard.
 
+Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **Neon Command** for the cyan triangular reactor, **Crimson Citadel** for a red left-side reactor and right navigation, or **Violet Nexus** for an orbital core and top navigation. Selecting a card applies the layout immediately and saves it for the next launch.
+
 ## Features
 - Redesigned professional dark HUD: deep navy panels, restrained teal/blue accents, refined typography, consistent borders, a cleaner dashboard, animated reactor, loading splash, live clock/date, system telemetry, quick links and clear-chat button.
 - The command dashboard brings live CPU, memory, GPU, and disk readings, API setup status, and open tasks into the HUD. Its reactor shows listening, thinking, playback, pause, and mute states. Click the microphone or use the message box to ask a question or request an action. The dock also gives you pause, stop, mute, and fullscreen controls.

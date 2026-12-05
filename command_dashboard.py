@@ -1,4 +1,5 @@
 """Layout and interaction for the JARVIS command dashboard."""
+from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 from sqlite3 import DatabaseError, OperationalError
@@ -9,20 +10,22 @@ import os
 import platform
 import re
 
-from PyQt6.QtCore import QEvent, QEasingCurve, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtCore import QEvent, QEasingCurve, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox,
+    QBoxLayout, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox,
     QProgressBar, QPushButton, QScrollArea,
     QSizeGrip, QSizePolicy, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from hud_graphics import (
     CYAN, RED, SOFT, TEXT, Panel, Gauge, TelemetryGraph, STATE_COLOURS, STATE_TEXT,
-    font, icon, nav_icon, reactor_geometry, style_panels,
+    font, icon, nav_icon, paint_core_emblem, reactor_geometry, style_panels,
 )
 from hud_effects import BootOverlay, Hologram, HudClock, Scenery, WaveStrip, fade
 from hud_preferences import HudPreferences, HudSettings, WEATHER_PROVIDERS
+from hud_themes import THEMES
+from hud_theme_gallery import ThemeGallery
 from core.api_key_manager import get_api_keys
 from hud_services import check_connections, local_greeting, provider_details
 from hud_weather import WeatherForecastDialog
@@ -137,6 +140,11 @@ class CommandDashboard(QWidget):
         self.window_owner = window
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.preferences = HudPreferences.load()
+        self._theme = THEMES[self.preferences.theme]
+        self._theme_gallery = None
+        self._layout_key = None
+        self._workspace_grids = {}
+        self._workspace_columns = 2
         self.assets = backdrop.parent
         self._scenery = Scenery(self.assets)
         self._phase = 0.0
@@ -164,7 +172,7 @@ class CommandDashboard(QWidget):
         self._weather_timer.timeout.connect(self.refresh_weather)
         self._weather_timer.start(60_000)
         self.installed_apps.connect(self._apply_installed)
-        self._backdrop = QPixmap(str(backdrop))
+        self._backdrop = QPixmap()
         self._backdrop_scaled = QPixmap()
         self._backdrop_key = None
         self._buttons = {}
@@ -204,18 +212,17 @@ class CommandDashboard(QWidget):
 
     def populate(self, stage, chat, composer):
         self._root.addWidget(self._build_header())
-        body = QHBoxLayout()
-        body.setSpacing(12)
+        self._body = QGridLayout()
+        self._body.setSpacing(11)
         self._rail = self._build_rail()
-        body.addWidget(self._rail)
         self._stack = QStackedWidget()
         self._stack.setMinimumWidth(0)
         self._pages = {"home": self._build_home(stage), "chat": chat}
         for page in self._pages.values():
             self._stack.addWidget(page)
-        body.addWidget(self._stack, 1)
-        self._root.addLayout(body, 1)
-        self._root.addWidget(self._build_dock(composer))
+        self._root.addLayout(self._body, 1)
+        self._dock = self._build_dock(composer)
+        self._root.addWidget(self._dock)
         self.apply_preferences(self.preferences)
         self.go("home")
         self.refresh()
@@ -226,23 +233,34 @@ class CommandDashboard(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(self.preferences.colours[1]))
-        decorative = self.preferences.theme not in {"minimal", "classic", "custom"}
-        if decorative and self.preferences.earth and self.preferences.helmet and not self._backdrop.isNull():
-            key = self.size()
+        show_art = not self._backdrop.isNull() and (
+            not self._theme.artwork_has_holograms or (self.preferences.earth and self.preferences.helmet)
+        )
+        if show_art:
+            key = (self.size(), self.devicePixelRatioF())
             if key != self._backdrop_key:
-                self._backdrop_scaled = self._backdrop.scaled(key, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                                              Qt.TransformationMode.SmoothTransformation)
+                size, dpr = key
+                self._backdrop_scaled = self._backdrop.scaled(
+                    size * dpr, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation,
+                )
+                self._backdrop_scaled.setDevicePixelRatio(dpr)
                 self._backdrop_key = key
-            x = (self.width() - self._backdrop_scaled.width()) // 2
-            y = (self.height() - self._backdrop_scaled.height()) // 2
+            natural_size = self._backdrop_scaled.deviceIndependentSize()
+            x = round((self.width() - natural_size.width()) / 2)
+            y = round((self.height() - natural_size.height()) / 2)
             p.drawPixmap(x, y, self._backdrop_scaled)
             shade = QLinearGradient(0, 0, 0, self.height())
-            shade.setColorAt(0, QColor(2, 7, 13, 72))
-            shade.setColorAt(.63, QColor(2, 8, 13, 10))
-            shade.setColorAt(1, QColor(2, 8, 13, 10))
+            shade.setColorAt(0, QColor(2, 7, 13, 118))
+            shade.setColorAt(.30, QColor(2, 8, 13, 28))
+            shade.setColorAt(.80, QColor(2, 8, 13, 12))
+            shade.setColorAt(1, QColor(2, 8, 13, 82))
             p.fillRect(self.rect(), shade)
         if self._current_page == "home":
-            self._scenery.paint(p, self.rect(), self.preferences, self._phase, self.preferences.animation[1])
+            self._scenery.paint(p, self.rect(), self.preferences, self._phase, self.preferences.animation[1],
+                                draw_holograms=not (show_art and self._theme.artwork_has_holograms
+                                                     and self.preferences.theme != "advanced"))
+        elif show_art:
+            p.fillRect(self.rect(), QColor(2, 6, 13, 150))
 
     def _build_header(self):
         win = self.window_owner
@@ -250,9 +268,8 @@ class CommandDashboard(QWidget):
         row = QHBoxLayout(frame)
         row.setContentsMargins(14, 6, 14, 7)
         row.setSpacing(8)
-        mark = label("")
-        mark.setPixmap(icon("reactor", CYAN).pixmap(34, 34))
-        row.addWidget(mark)
+        self._brand_mark = label("")
+        row.addWidget(self._brand_mark)
         brand = QVBoxLayout()
         brand.setSpacing(0)
         name = win._assistant_name.upper()
@@ -293,6 +310,10 @@ class CommandDashboard(QWidget):
         win._ctrl_btn.setToolTip("Controls")
         row.addWidget(win._ctrl_btn)
         row.addWidget(win._drawer_btn)
+        themes = button("", "grid", self.open_theme_gallery, compact=True)
+        themes.setToolTip("Theme Collection")
+        themes.setAccessibleName("Theme Collection")
+        row.addWidget(themes)
         appearance = button("", "settings", self.open_preferences, compact=True)
         appearance.setToolTip("HUD appearance and startup settings")
         appearance.setAccessibleName("HUD appearance settings")
@@ -311,11 +332,20 @@ class CommandDashboard(QWidget):
     def _build_rail(self):
         frame = Panel(emphasis=True)
         frame.setFixedWidth(169)
-        box = QVBoxLayout(frame)
+        box = QBoxLayout(QBoxLayout.Direction.TopToBottom, frame)
+        self._rail_layout = box
         box.setContentsMargins(10, 11, 10, 11)
         box.setSpacing(4)
         self._rail_buttons = []
+        self._signature = label("")
+        self._signature.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._signature.setAccessibleName("Neon Command reactor insignia")
+        self._signature_name = label("RolexSir", 14, TEXT, True)
+        self._signature_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(self._signature)
+        box.addWidget(self._signature_name)
         fold = button("", "expand", self._toggle_rail, compact=True)
+        self._rail_fold = fold
         fold.setAccessibleName("Collapse or expand navigation")
         fold.setToolTip("Collapse or expand navigation")
         box.addWidget(fold)
@@ -336,15 +366,11 @@ class CommandDashboard(QWidget):
 
     def _build_home(self, stage):
         home = QWidget()
-        columns = QHBoxLayout(home)
-        columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(12)
-        left = QWidget()
-        left.setMinimumWidth(238)
-        left.setMaximumWidth(380)
-        left_col = QVBoxLayout(left)
-        left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(11)
+        self._home_layout = QGridLayout(home)
+        self._home_layout.setContentsMargins(0, 0, 0, 0)
+        self._home_layout.setSpacing(12)
+        self._left_column, self._left_panels = self._side_column()
+        self._right_column, self._right_panels = self._side_column()
         welcome = Panel(emphasis=True)
         welcome_frame = QHBoxLayout(welcome)
         welcome_frame.setContentsMargins(9, 9, 12, 10)
@@ -364,10 +390,10 @@ class CommandDashboard(QWidget):
         self._greeting_wave = WaveStrip()
         welcome_body.addWidget(self._greeting_wave)
         welcome_frame.addLayout(welcome_body, 1)
-        left_col.addWidget(welcome)
 
         monitor, stats = panel("System Monitor", "pulse")
-        rings = QHBoxLayout()
+        rings = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._gauge_layout = rings
         rings.setSpacing(3)
         self._gauges = {name: Gauge(title, colour) for name, title, colour in (
             ("cpu", "CPU", "#32c9ff"), ("mem", "RAM", "#42e6af"),
@@ -381,19 +407,29 @@ class CommandDashboard(QWidget):
         stats.addWidget(self._hardware)
         self._network = label("", 8.2, SOFT)
         stats.addWidget(self._network)
-        left_col.addWidget(monitor)
+
+        network, network_box = panel("Network", "globe")
+        self._network_detail = label("", 9, SOFT)
+        self._network_detail.setWordWrap(True)
+        network_box.addWidget(self._network_detail)
+        power, power_box = panel("Power", "power")
+        self._power_detail = label("Battery information unavailable", 9, SOFT)
+        self._power_detail.setWordWrap(True)
+        power_box.addWidget(self._power_detail)
+        self._battery_meter = QProgressBar()
+        self._battery_meter.setTextVisible(False)
+        self._battery_meter.setFixedHeight(6)
+        self._battery_meter.hide()
+        power_box.addWidget(self._battery_meter)
 
         more = button("More", "grid", self.open_actions, compact=True)
         actions, action_box = panel("Quick Actions", "grid", emphasis=True, action=more)
         self._tiles = QGridLayout()
         self._tiles.setSpacing(6)
         action_box.addLayout(self._tiles)
-        left_col.addWidget(actions)
-        left_col.addStretch(1)
-        columns.addWidget(left, 29)
-
-        center = QWidget()
-        middle = QVBoxLayout(center)
+        self._center_column = QWidget()
+        middle = QVBoxLayout(self._center_column)
+        self._center_panels = middle
         middle.setContentsMargins(0, 1, 0, 2)
         middle.setSpacing(3)
         middle.addWidget(stage, 1)
@@ -407,14 +443,6 @@ class CommandDashboard(QWidget):
         self._core_status = label(STATE_TEXT["INITIALISING"], 11, CYAN, True)
         self._core_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         middle.addWidget(self._core_status)
-        columns.addWidget(center, 46)
-
-        right = QWidget()
-        right.setMinimumWidth(212)
-        right.setMaximumWidth(352)
-        right_col = QVBoxLayout(right)
-        right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(11)
         clock = Panel(emphasis=True)
         time_box = QVBoxLayout(clock)
         time_box.setContentsMargins(15, 9, 15, 9)
@@ -429,7 +457,6 @@ class CommandDashboard(QWidget):
         weather_row.addWidget(self._weather, 1)
         weather_row.addWidget(button("Forecast", "pulse", self._open_forecast, compact=True))
         time_box.addLayout(weather_row)
-        right_col.addWidget(clock)
 
         manage = button("Manage", "key", self.window_owner._open_api_key_settings, compact=True)
         models, model_box = panel("AI Models", "memory", emphasis=True, action=manage)
@@ -448,7 +475,6 @@ class CommandDashboard(QWidget):
             model_box.addLayout(row)
         model_box.addWidget(button("Check connections", "pulse", self.check_providers, compact=True),
                             0, Qt.AlignmentFlag.AlignRight)
-        right_col.addWidget(models)
 
         voice, voice_box = panel("Voice & Mode", "mic")
         self._engine = label("", 9.5, SOFT)
@@ -460,7 +486,6 @@ class CommandDashboard(QWidget):
         self._voice_chat.setToolTip("Keep listening for commands. Your speech recognition engine processes detected phrases.")
         row.addWidget(self._voice_chat)
         voice_box.addLayout(row)
-        right_col.addWidget(voice)
 
         view = button("View", "bell", lambda: self.command("tasks list"), compact=True)
         tasks, tasks_box = panel("Current Tasks", "bell", action=view, emphasis=True)
@@ -480,21 +505,50 @@ class CommandDashboard(QWidget):
             line.setMinimumHeight(21)
             tasks_box.addWidget(line)
             self._task_lines.append(line)
-        right_col.addWidget(tasks)
-        right_col.addStretch(1)
+        shortcuts, self._shortcut_box = panel("Quick Apps", "grid", emphasis=True)
+        controls, controls_box = panel("PC Control", "pc", emphasis=True)
+        control_row = QHBoxLayout()
+        control_row.setSpacing(4)
+        for key, title, symbol in (("lock", "Lock", "key"), ("sleep", "Sleep", "pause"),
+                                   ("restart", "Restart", "restart"), ("shutdown", "Shut down", "power")):
+            control = QToolButton()
+            control.setProperty("quickTile", True)
+            control.setProperty("critical", key == "shutdown")
+            control.setText(title)
+            control.setIcon(icon(symbol, RED if key == "shutdown" else CYAN))
+            control.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            control.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            control.setMinimumHeight(52)
+            control.clicked.connect(lambda _, key=key: self._run_action(key))
+            control_row.addWidget(control)
+        controls_box.addLayout(control_row)
+        self._home_panels = {
+            "welcome": welcome, "monitor": monitor, "actions": actions, "clock": clock,
+            "models": models, "voice": voice, "tasks": tasks, "network": network,
+            "power": power, "shortcuts": shortcuts, "pc_power": controls,
+        }
+        return home
+
+    @staticmethod
+    def _side_column():
+        column = QWidget()
+        box = QVBoxLayout(column)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(9)
+        box.setAlignment(Qt.AlignmentFlag.AlignTop)
         side = QScrollArea()
         side.setWidgetResizable(True)
-        side.setWidget(right)
-        right.setAutoFillBackground(False)
-        side.viewport().setAutoFillBackground(False)
         side.setFrameShape(QScrollArea.Shape.NoFrame)
+        side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setWidget(column)
+        column.setObjectName("hudPanelColumn")
+        column.setAutoFillBackground(False)
+        side.viewport().setAutoFillBackground(False)
         side.setObjectName("hudDetailScroll")
         side.viewport().setObjectName("hudDetailViewport")
-        side.setStyleSheet("#hudDetailScroll, #hudDetailViewport {background:transparent;border:0}")
-        side.setMinimumWidth(222)
-        side.setMaximumWidth(380)
-        columns.addWidget(side, 28)
-        return home
+        side.setStyleSheet("#hudDetailScroll, #hudDetailViewport, #hudPanelColumn {background:transparent;border:0}")
+        side.setMinimumWidth(213)
+        return side, box
 
     def _build_dock(self, composer):
         win = self.window_owner
@@ -506,12 +560,16 @@ class CommandDashboard(QWidget):
         host.setToolTip(platform.platform())
         row.addWidget(host)
         row.addSpacing(5)
-        self._dock_items = QHBoxLayout()
+        self._dock_row = row
+        self._dock_apps = QWidget()
+        self._dock_items = QGridLayout(self._dock_apps)
+        self._dock_items.setContentsMargins(0, 0, 0, 0)
         self._dock_items.setSpacing(4)
-        row.addLayout(self._dock_items)
-        add = button("+", "grid", self._add_dock_shortcut, compact=True)
-        add.setToolTip("Pin, reorder, or remove dock shortcuts")
-        row.addWidget(add)
+        row.addWidget(self._dock_apps)
+        self._dock_add = button("+", "grid", self._add_dock_shortcut, compact=True)
+        self._dock_add.setToolTip("Pin, reorder, or remove dock shortcuts")
+        self._dock_add.setAccessibleName("Pin an application shortcut")
+        row.addWidget(self._dock_add)
         row.addSpacing(4)
         row.addLayout(composer, 1)
         win._interrupt_btn = button("", "stop", win._do_interrupt, tone="danger", compact=True)
@@ -551,15 +609,34 @@ class CommandDashboard(QWidget):
             self._resize_navigation()
 
     def _resize_navigation(self):
-        wide = self.width() >= 1170
+        horizontal = self._theme.layout.navigation == "top"
+        wide = self.width() >= 1210 and not horizontal
         expanded = self.width() >= 1090 and not self._rail_collapsed
         self._top_tabs.setVisible(wide)
-        self._rail.setFixedWidth(169 if expanded else 57)
+        if horizontal:
+            self._rail.setMinimumWidth(0)
+            self._rail.setMaximumWidth(16777215)
+            self._rail.setFixedHeight(52)
+        else:
+            self._rail.setMinimumHeight(0)
+            self._rail.setMaximumHeight(16777215)
+            self._rail.setFixedWidth(169 if expanded else 57)
         self._dock_compact()
-        self._rail_credit.setVisible(expanded)
+        self._rail_fold.setVisible(not horizontal)
+        signature = self.preferences.theme == "neon" and expanded and self.height() >= 765
+        self._signature.setVisible(signature)
+        self._signature_name.setVisible(signature)
+        self._rail_credit.setVisible(expanded and not horizontal and not signature)
         for control, title, key in self._rail_buttons:
-            control.setText(title.replace("&", "&&") if expanded else "")
+            names_visible = self.width() >= 1580 if horizontal else expanded
+            control.setText(title.replace("&", "&&") if names_visible else "")
             control.setVisible(key not in self.preferences.hidden)
+        width_limit = 1260 if self._theme.bars else 1500
+        workspace_columns = 3 if self.width() >= width_limit else 2
+        if workspace_columns != self._workspace_columns:
+            self._workspace_columns = workspace_columns
+            for grid, actions in self._workspace_grids.values():
+                self._place_workspace_actions(grid, actions)
         QTimer.singleShot(0, lambda: self._select_top(self._current_page, animate=False))
 
     def _select_top(self, page, animate=True):
@@ -610,7 +687,7 @@ class CommandDashboard(QWidget):
                 if (pos.x() - target.width() / 2) ** 2 + (pos.y() - y) ** 2 < radius ** 2:
                     self._capture()
                     return True
-        elif isinstance(target, QPushButton) and target.property("dockShortcut"):
+        elif isinstance(target, (QPushButton, QToolButton)) and target.property("dockShortcut"):
             if event.type() in {QEvent.Type.Enter, QEvent.Type.Leave} and self.preferences.animation[0]:
                 animation = target.property("hoverAnimation")
                 if animation is None:
@@ -635,8 +712,13 @@ class CommandDashboard(QWidget):
         self._listen.setIconSize(QSize(round(size * .52), round(size * .52)))
         self._style_microphone()
 
+    def _state_colour(self):
+        if self._state in {"READY", "LISTENING", "INITIALISING"}:
+            return self.preferences.colours[0]
+        return STATE_COLOURS[self._state]
+
     def _style_microphone(self):
-        colour = STATE_COLOURS[self._state]
+        colour = self._state_colour()
         self._listen.setIcon(icon("mic", colour))
         self._listen.setToolTip(STATE_TEXT[self._state] if not self._listen.isEnabled() else "Capture one voice command")
         self._listen.setStyleSheet(f"""
@@ -665,6 +747,13 @@ class CommandDashboard(QWidget):
             self._stack.addWidget(widget)
         self._current_page = page
         self._stack.setCurrentWidget(self._pages[page])
+        if (previous == "home") != (page == "home") and "shortcuts" in (
+            *self._theme.layout.left, *self._theme.layout.right
+        ):
+            self._place_shortcuts()
+            self._populate_dock()
+            self._dock_compact()
+            self._update_dock_status(self._dock_running)
         self._select_top(page)
         if previous != page and self.preferences.animation[0]:
             fade(self._pages[page])
@@ -684,7 +773,8 @@ class CommandDashboard(QWidget):
             "keys": (("Manage API key pools", "key", win._open_api_key_settings),
                      ("Check connections", "pulse", self.check_providers),
                      ("Set provider and model", "settings", win._open_providers)),
-            "settings": (("HUD appearance", "reactor", self.open_preferences),
+            "settings": (("Theme Collection", "grid", self.open_theme_gallery),
+                         ("HUD appearance", "reactor", self.open_preferences),
                          ("All JARVIS settings", "settings", win._open_settings_hub),
                          ("Name and identity", "chat", win._open_customize),
                          ("Desktop preferences", "pc", win._open_desktop_preferences),
@@ -761,10 +851,13 @@ class CommandDashboard(QWidget):
         frame, inner = panel(heading, glyph, emphasis=True)
         grid = QGridLayout()
         grid.setSpacing(10)
-        for index, (caption, symbol, callback) in enumerate(tabs[page]):
+        actions = []
+        for caption, symbol, callback in tabs[page]:
             action = button(caption, symbol, callback, tone="standard")
             action.setMinimumHeight(49)
-            grid.addWidget(action, index // 2, index % 2)
+            actions.append(action)
+        self._workspace_grids[page] = grid, actions
+        self._place_workspace_actions(grid, actions)
         inner.addLayout(grid)
         if page == "monitor":
             self._metric_detail = label("Sampling system metrics…", 10, SOFT)
@@ -793,6 +886,11 @@ class CommandDashboard(QWidget):
         if page not in {"files", "tools"}:
             layout.addStretch(1)
         return view
+
+    def _place_workspace_actions(self, grid, actions):
+        for index, action in enumerate(actions):
+            grid.removeWidget(action)
+            grid.addWidget(action, index // self._workspace_columns, index % self._workspace_columns)
 
     def command(self, text, *, show_chat=True):
         if show_chat:
@@ -839,7 +937,7 @@ class CommandDashboard(QWidget):
         self._state = state
         if hasattr(self, "_core_status"):
             self._core_status.setText(STATE_TEXT[state])
-            self._core_status.setStyleSheet(f"color:{STATE_COLOURS[state]}; background:transparent;")
+            self._core_status.setStyleSheet(f"color:{self._state_colour()}; background:transparent;")
             self._listen.setEnabled(state not in {"MUTED", "PROCESSING", "SPEAKING"})
             self._listen.setAccessibleName("Cancel listening" if state == "LISTENING" else "Listen for a voice command")
             if hasattr(self, "_mode"):
@@ -888,18 +986,130 @@ class CommandDashboard(QWidget):
         rate = f" · ↓{down / 1024:.0f} ↑{up / 1024:.0f} KB/s" if down is not None and up is not None else ""
         self._network.setText(link + rate)
         self._network.setToolTip(link + rate)
+        self._network_detail.setText(link + (f"\n↓ {down * 8 / 1_000_000:.1f} Mbps   ↑ {up * 8 / 1_000_000:.1f} Mbps"
+                                            if down is not None and up is not None else ""))
+        battery = snapshot.get("battery")
+        if battery:
+            charge, plugged = battery
+            self._power_detail.setText(f"{'Plugged in' if plugged else 'On battery'} · {charge:.0f}%")
+            self._battery_meter.setValue(round(charge))
+            self._battery_meter.show()
+        else:
+            self._power_detail.setText("Battery information unavailable")
+            self._battery_meter.hide()
         self._write_metric_details()
         self._update_dock_status(snapshot.get("running", ()))
         if hasattr(self, "_metric_history"):
             self._metric_history.record(snapshot)
 
 
+    def _apply_layout(self):
+        spec = self._theme.layout
+        self._body.removeWidget(self._rail)
+        self._body.removeWidget(self._stack)
+        for index in (0, 1):
+            self._body.setRowStretch(index, 0)
+            self._body.setColumnStretch(index, 0)
+        horizontal = spec.navigation == "top"
+        self._rail_layout.setDirection(QBoxLayout.Direction.LeftToRight if horizontal
+                                       else QBoxLayout.Direction.TopToBottom)
+        if horizontal:
+            self._body.addWidget(self._rail, 0, 0)
+            self._body.addWidget(self._stack, 1, 0)
+            self._body.setRowStretch(1, 1)
+        else:
+            rail_column = int(spec.navigation == "right")
+            self._body.addWidget(self._rail, 0, rail_column)
+            self._body.addWidget(self._stack, 0, 1 - rail_column)
+            self._body.setColumnStretch(1 - rail_column, 1)
+        self._root.removeWidget(self._dock)
+        self._root.insertWidget(1 if spec.dock_on_top else self._root.count(), self._dock)
+
+        placements = ((self._left_panels, spec.left), (self._right_panels, spec.right),
+                      (self._center_panels, spec.below_reactor))
+        for frame in self._home_panels.values():
+            for layout, _ in placements:
+                layout.removeWidget(frame)
+            frame.hide()
+        for layout, roles in placements:
+            for role in roles:
+                frame = self._home_panels[role]
+                frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+                layout.addWidget(frame)
+                frame.show()
+        for column in (self._left_column, self._right_column, self._center_column):
+            self._home_layout.removeWidget(column)
+        side_columns = [index for index in range(3) if index != spec.reactor_column]
+        for index, column in zip(side_columns, (self._left_column, self._right_column)):
+            self._home_layout.addWidget(column, 0, index)
+            self._home_layout.setColumnStretch(index, 28)
+        self._home_layout.addWidget(self._center_column, 0, spec.reactor_column)
+        self._home_layout.setColumnStretch(spec.reactor_column, 45)
+
+        self._place_shortcuts()
+
+    def _dashboard_shortcuts(self):
+        spec = self._theme.layout
+        return self._current_page == "home" and "shortcuts" in (*spec.left, *spec.right)
+
+    def _place_shortcuts(self):
+        for control in (self._dock_apps, self._dock_add):
+            self._dock_row.removeWidget(control)
+            self._shortcut_box.removeWidget(control)
+        if self._dashboard_shortcuts():
+            self._shortcut_box.addWidget(self._dock_apps)
+            self._shortcut_box.addWidget(self._dock_add, 0, Qt.AlignmentFlag.AlignRight)
+        else:
+            self._dock_row.insertWidget(2, self._dock_apps)
+            self._dock_row.insertWidget(3, self._dock_add)
+        self._dock_apps.show()
+        self._dock_add.show()
+
     def apply_preferences(self, preferences):
         self.preferences = preferences
+        self._theme = THEMES[preferences.theme]
+        if self._layout_key != preferences.theme:
+            self._layout_key = preferences.theme
+            artwork = self.assets / self._theme.artwork
+            self._backdrop = QPixmap(str(artwork)) if self._theme.artwork and artwork.is_file() else QPixmap()
+            self._backdrop_scaled = QPixmap()
+            self._backdrop_key = None
+            self._apply_layout()
         accent, _ = preferences.colours
-        style_panels(accent, preferences.opacity, preferences.glow,
-                     preferences.theme in {"classic", "minimal"})
-        self.setStyleSheet(self._visual_css.replace("#44c3e3", accent).replace("#52d9f3", accent))
+        surface = QColor(preferences.background).lighter(160).name() if preferences.theme == "custom" else self._theme.surface
+        style_panels(accent, preferences.opacity, preferences.glow, surface, self._theme.corner)
+        edge, material = QColor(accent), QColor(surface)
+        css = self._visual_css
+        for token, colour in {
+            "#44c3e3": accent, "#52d9f3": accent, "#2da0be": accent, "#4ad9f7": accent,
+            "#75e9ff": edge.lighter(145).name(), "#0a344b": material.lighter(150).name(),
+            "#28647d": edge.darker(290).name(), "#235b75": edge.darker(270).name(),
+            "#409abd": accent, "#124f68": edge.darker(340).name(), "#0a2639": material.name(),
+            "#104157": material.lighter(180).name(), "#123947": material.lighter(200).name(),
+            "rgba(5, 25, 37, 218)": material.name(), "rgba(6, 32, 46, 220)": material.name(),
+        }.items():
+            css = css.replace(token, colour)
+        self.setStyleSheet(css)
+        self._brand_mark.setPixmap(icon("reactor", accent).pixmap(34, 34))
+        if preferences.theme == "neon":
+            badge = QPixmap(156, 156)
+            badge.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(badge)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(78, 78)
+            painter.setPen(edge)
+            painter.drawEllipse(QRectF(-69, -69, 138, 138))
+            painter.drawEllipse(QRectF(-61, -61, 122, 122))
+            painter.scale(.76, .76)
+            paint_core_emblem(painter, "triangle", accent)
+            painter.end()
+            badge.setDevicePixelRatio(2)
+            self._signature.setPixmap(badge)
+        for (control, _, _), (_, _, symbol) in zip(self._rail_buttons, _NAV):
+            control.setIcon(nav_icon(symbol, edge.lighter(138).name()))
+        self._greeting_name.setStyleSheet(f"color:{accent}; background:transparent;")
+        self._core_status.setStyleSheet(f"color:{self._state_colour()}; background:transparent;")
+        self.window_owner.chat_workspace.apply_theme(surface, accent)
         self._top_indicator.setStyleSheet(f"background:{accent};border:0")
         appearance_font = self.font()
         appearance_font.setPointSize(preferences.font_size)
@@ -918,6 +1128,13 @@ class CommandDashboard(QWidget):
         self._portrait.setVisible(preferences.theme != "minimal")
         self._hud.hud_style = "face" if preferences.theme == "classic" else self.window_owner.preferred_hud_style
         self._hud._accent = accent
+        self._hud._core_shape = self._theme.core
+        self._hud._reactor_frame = QPixmap()
+        self._gauge_layout.setDirection(QBoxLayout.Direction.TopToBottom if self._theme.bars
+                                        else QBoxLayout.Direction.LeftToRight)
+        for gauge in self._gauges.values():
+            gauge.set_bar_style(self._theme.bars)
+        self._network.setVisible("network" not in self._theme.layout.left and "network" not in self._theme.layout.right)
         self._hud._particles = preferences.animation[1]
         self._hud._render_scale = {"Balanced": .77, "Low": .67, "Performance": .6}.get(preferences.quality, 1.0)
         self._hud._tmr.stop()
@@ -929,6 +1146,28 @@ class CommandDashboard(QWidget):
         self.position_microphone()
         self.refresh()
         self.update()
+
+    def open_theme_gallery(self):
+        if self._theme_gallery is not None:
+            self._theme_gallery.raise_()
+            self._theme_gallery.activateWindow()
+            return
+        dialog = ThemeGallery(self.assets, self.preferences, self)
+        self._theme_gallery = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.theme_selected.connect(self._choose_theme)
+        dialog.finished.connect(lambda _: setattr(self, "_theme_gallery", None))
+        dialog.show()
+
+    def _choose_theme(self, key):
+        try:
+            preferences = replace(self.preferences, theme=key)
+            preferences.save()
+        except OSError:
+            self._theme_gallery.status.setText("The theme could not be saved. Check the settings folder permissions.")
+            return
+        self.apply_preferences(preferences)
+        self._theme_gallery.accept()
 
     def open_preferences(self):
         routes = [(key, name) for key, name, _ in _NAV if key not in {"home", "settings"}]
@@ -1032,7 +1271,7 @@ class CommandDashboard(QWidget):
             tile.setText(caption)
             tile.setAccessibleName(title)
             tile.setToolTip(title)
-            tile.setIcon(icon(glyph, RED if glyph == "power" else CYAN))
+            tile.setIcon(icon(glyph, RED if glyph == "power" else self.preferences.colours[0]))
             tile.setIconSize(QSize(22, 22))
             tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             tile.setMinimumHeight(64)
@@ -1046,26 +1285,47 @@ class CommandDashboard(QWidget):
         choices = self.preferences.shortcuts or tuple(row[0] for row in self._DOCK[:8])
         shortcuts = {row[0]: row for row in self._dock_sources()}
         custom_icons = {key: image for key, _, _, image in self.preferences.custom_dock}
+        on_dashboard = self._dashboard_shortcuts()
+        columns = 4 if on_dashboard else max(1, len(choices))
         for key in choices:
             if key not in shortcuts:
                 continue
             _, title, glyph, command, process = shortcuts[key]
             callback = (lambda _, cmd=command: self.command(cmd, show_chat=False)
                         ) if command else self.window_owner._open_remote
-            item = button("", glyph, callback, compact=True)
+            if on_dashboard:
+                item = QToolButton()
+                item.setProperty("quickTile", True)
+                item.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+                short_titles = {"explorer": "Explorer", "edge": "Edge", "chrome": "Chrome",
+                                "code": "VS Code", "settings": "Settings"}
+                colours = {"explorer": "#FFD36B", "edge": "#42D6CF", "chrome": "#F4B65C", "code": "#59C7FF",
+                           "youtube": "#FF626F", "telegram": "#63C6FF", "whatsapp": "#49E69A"}
+                item.setText(short_titles.get(key, title[:12]))
+                item.setIcon(icon(glyph, colours.get(key, self.preferences.colours[0])))
+                item.setIconSize(QSize(22, 22))
+                item.setCursor(Qt.CursorShape.PointingHandCursor)
+                item.clicked.connect(callback)
+            else:
+                item = button("", glyph, callback, compact=True)
             if custom_icons.get(key) and Path(custom_icons[key]).is_file():
                 image = QIcon(custom_icons[key])
                 if not image.isNull():
                     item.setIcon(image)
             item.setToolTip(title)
             item.setAccessibleName(title)
-            item.setFixedWidth(36)
+            if on_dashboard:
+                item.setMinimumHeight(49)
+                item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            else:
+                item.setFixedWidth(36)
             item.setProperty("dockShortcut", True)
             item.installEventFilter(self)
             item.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             item.customContextMenuRequested.connect(lambda _, key=key: self._dock_menu(key))
+            index = len(self._dock_buttons)
             self._dock_buttons[key] = (item, title, process)
-            self._dock_items.addWidget(item)
+            self._dock_items.addWidget(item, index // columns, index % columns)
 
     def _dock_sources(self):
         return (*self._DOCK, *((key, title, "grid", "open " + target, "")
@@ -1110,7 +1370,7 @@ class CommandDashboard(QWidget):
 
     def _dock_compact(self):
         if hasattr(self, "_dock_buttons"):
-            limit = 8 if self.width() >= 1060 else 6 if self.width() >= 920 else 4
+            limit = 8 if self._dashboard_shortcuts() or self.width() >= 1060 else 6 if self.width() >= 920 else 4
             for index, (widget, _, _) in enumerate(self._dock_buttons.values()):
                 widget.setVisible(index < limit)
 

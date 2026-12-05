@@ -18,9 +18,28 @@ To launch directly from an existing virtual environment:
 
 Python 3.11 was used to test the HUD. The **hud-next-generation** branch is available for development. The automatic updater follows **main**.
 
+## Theme collection
+
+Open **Settings → Theme Collection**, or use the grid button in the title bar. Each card previews the artwork, reactor position, navigation and panel arrangement. Select a card to apply it immediately. The command field, open conversation and pinned shortcuts follow you across themes. The same ten names are available in **Settings → HUD appearance**.
+
+| Theme | Desktop layout |
+| --- | --- |
+| Neon Command | Cyan triangular reactor in the center over a holographic Earth. The left column shows the clock, system meters, network and power. The right column holds AI models, Quick Apps and PC power controls. |
+| Crimson Citadel | Red industrial chamber with a hexagonal reactor on the left, telemetry in the middle and navigation on the right. |
+| Violet Nexus | Violet observatory with an orbital reactor on the right and a horizontal navigation bar above the dashboard. |
+| Advanced Holographic HUD | Central reactor flanked by the greeting, circular gauges, AI models and current tasks. |
+| Classic JARVIS UI | Original animated face with a left rail and a subdued palette. |
+| Iron Red HUD | Right navigation, quick actions below the central reactor and a red industrial backdrop. |
+| Cyber Blue HUD | Top dock, left navigation and bar meters alongside a central triangular reactor. |
+| Purple Neural HUD | Top dock, left navigation and an orbital reactor on the right. |
+| Minimal Professional UI | Horizontal navigation, flat panels and a still background. |
+| Custom User Theme | Right navigation and a central reactor with user-selected accent and background colors. |
+
+The three new environments ship with the application and load offline. Their original ImageGen artwork is in [assets/themes](../assets/themes). The art direction was a dark cyan command chamber with a holographic Earth for Neon, a crimson industrial chamber with a left-side reactor plinth for Citadel, and a violet observatory with a right-side lens for Nexus. Qt draws the controls, state indicators and animated instruments. If an artwork file is missing, the dashboard uses the theme background color.
+
 ## Configure your dashboard
 
-- Open **Settings → HUD appearance** to switch between Advanced Holographic, Classic, Iron Red, Cyber Blue, Purple Neural, Minimal Professional, and Custom. Classic uses the preserved animated face and subdued original palette. All interfaces share the same live capabilities and saved data.
+- Use **Settings → HUD appearance** to adjust panel transparency, glow, reactor speed, font size and animation quality. **Reduced motion** disables continuous decoration.
 - The central reactor and microphone capture one voice command. Enable **Always-on mic** in **Desktop & Branding** for continuous listening across launches. Mute pauses the microphone, and JARVIS waits for its reply before listening again. Recognized speech runs directly. Sensitive actions keep their normal confirmations.
 - The message box and microphone share the same request handling. Try “Could you open Notepad?”, “What apps are running?”, or “Bring Calculator to the front”. **Enter** sends and **Shift+Enter** adds a line. JARVIS asks for approval before executing an app action suggested by your chat provider.
 - Say “Open WhatsApp and find contact Alex and draft message ‘I’m on my way’” to get a panel with the contact and draft in separate fields. Use the app’s search box to verify the person, then copy the draft or approve typing into the selected chat. Browser searches such as “Open Chrome and search for trains” use the web search route.
@@ -76,6 +95,7 @@ For a paired phone, click **Share folder** on the PC before using **Shared files
 | Files | Responsibility |
 | --- | --- |
 | **command_dashboard.py**, **hud_graphics.py**, **hud_effects.py**, **hud_preferences.py** | Dashboard layout, reactor, animation clock, boot overlay, themes, and editable controls |
+| **hud_themes.py**, **hud_theme_gallery.py**, **assets/themes/** | Theme catalog, layout definitions, visual selector and bundled artwork |
 | **assets/hologram-portrait.svg**, **assets/hologram-helmet.svg**, **assets/hologram-globe.svg** | Original editable vector artwork. The existing command-horizon artwork is a static fallback |
 | **hud_audio.py**, **hud_services.py**, **hud_recording.py** | FFT analysis, system and provider data, and user-initiated screen capture |
 | **openweather.py**, **weather_api.py**, **hud_weather.py** | Weather providers, plotted forecast, air quality, and spoken weather briefing |
