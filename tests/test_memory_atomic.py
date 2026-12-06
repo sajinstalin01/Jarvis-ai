@@ -24,3 +24,11 @@ class MemoryAtomicTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     memory_manager.remember("name", "value")
                 self.assertEqual(file.read_text(encoding="utf-8"), "{broken")
+
+    def test_mixed_legacy_entries_remain_recoverable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "memory.json"
+            file.write_text('[null, {"key":"old","value":"kept"}, 7]', encoding="utf-8")
+            with patch.object(memory_manager, "FILE", file):
+                memory_manager.remember("new", "value")
+                self.assertEqual({row["key"] for row in memory_manager.all_entries_for_ui()}, {"old", "new"})

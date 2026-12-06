@@ -77,3 +77,21 @@ class VisualTests(unittest.TestCase):
         for value in ("Demo", "Demo | shell whoami", "Demo" + " | click Next" * 9):
             with self.assertRaises(ValueError):
                 parse_plan(value)
+
+    def test_preview_does_not_access_desktop_or_confirm(self):
+        def unavailable():
+            self.fail("Preview must not open desktop")
+        result = VisualNavigator(self.permissions, lambda *_: self.fail("unexpected confirmation"),
+                                 unavailable).dispatch("visual preview Demo | click Next | expect Done", self.cancel)
+        self.assertIn("no actions taken", result)
+        self.assertIn("2. expect: Done", result)
+
+    def test_windows_read_only(self):
+        self.backend.windows = lambda: ["Demo", "Other"]
+        self.assertIn("Other", self.run_plan("visual windows"))
+        self.assertEqual(self.backend.actions, [])
+
+    def test_permission_denies_inspection(self):
+        self.permissions.allowed = False
+        self.assertIn("unavailable", self.run_plan("visual inspect Demo"))
+        self.assertEqual(self.backend.actions, [])

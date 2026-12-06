@@ -12,9 +12,11 @@ _LOCK = RLock()
 def _read(*, strict=False):
     try:
         value = json.loads(FILE.read_bytes())
-        if not isinstance(value, list) or any(not isinstance(record, dict) for record in value):
+        if not isinstance(value, list):
             raise ValueError("Invalid memory format.")
-        return value
+        # Preserve the legacy contract: recover valid entries from a mixed list.
+        # Only invalid JSON or an invalid top-level shape blocks writes.
+        return [record for record in value if isinstance(record, dict)]
     except FileNotFoundError:
         return []
     except (OSError, ValueError):

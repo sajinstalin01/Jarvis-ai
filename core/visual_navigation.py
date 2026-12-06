@@ -44,9 +44,14 @@ class WindowsUIA:
         from pywinauto import Desktop
         self.desktop = Desktop(backend="uia")
 
+    def windows(self):
+        return [window for window in self.desktop.windows()
+                if window.is_visible() and window.element_info.process_id != os.getpid()
+                and window.window_text().strip()]
+
     def window(self, title):
         matches = []
-        for window in self.desktop.windows():
+        for window in self.windows():
             if (window.is_visible() and window.element_info.process_id != os.getpid()
                     and normalize(window.window_text()) == normalize(title)):
                 matches.append(window)
@@ -67,12 +72,15 @@ class WindowsUIA:
 
     @staticmethod
     def name(control):
-        return control.element_info.name
+        info = control.element_info
+        return info.name or ""
 
     @staticmethod
     def identity(control):
         info = control.element_info
         runtime = info.element.GetRuntimeId()
+        if not runtime:
+            raise ValueError("The control does not expose a stable identity.")
         return (info.process_id, tuple(runtime))
 
     @staticmethod
@@ -94,10 +102,12 @@ class VisualNavigator:
             return None
         operation, _, argument = body.strip().partition(" ")
         operation = operation.casefold()
-        if operation not in {"help", "inspect", "run"}:
+        if operation not in {"help", "windows", "inspect", "preview", "run"}:
             return None
         if operation == "help":
-            return ("visual inspect <exact window title> — list visible named controls.\n"
+            return ("visual windows — list available window titles.\n"
+                    "visual inspect <exact window title> — list visible named controls.\n"
+                    "visual preview <window> | click <label> | expect <label> — validate syntax and preview without acting.\n"
                     "visual run <window> | click <label> | expect <label> — "
                     "execute a bounded plan with confirmation for each activation.")
         if not self.permissions.has("desktop_input") or not self.permissions.has("window_control"):
@@ -117,9 +127,17 @@ class VisualNavigator:
     def _run(self, operation, argument, cancel):
         if cancel.is_set():
             return "Visual navigation cancelled."
+        if operation == "windows":
+            backend = self.backend_factory()
+            names = [backend.name(window)[:200] for window in backend.windows()]
+            return "Available windows:\n" + "\n".join(names[:80]) if names else "No supported windows found."
         if not argument or len(argument) > 1900:
             raise ValueError("Specify a window and a bounded plan.")
-        title, steps = parse_plan(argument) if operation == "run" else (argument, ())
+        title, steps = parse_plan(argument) if operation in {"run", "preview"} else (argument, ())
+        if operation == "preview":
+            rows = [f"{index}. {step.action}: {step.label}" for index, step in enumerate(steps, 1)]
+            return ("Preview only — no actions taken. Window: " + title + "\n" + "\n".join(rows)
+                    + "\nSyntax validated; later controls can only be verified during execution.")
         backend = self.backend_factory()
         window = backend.window(title)
         window_id = backend.identity(window)

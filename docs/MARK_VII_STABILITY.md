@@ -1,4 +1,4 @@
-# MARK VII — stability and local visual navigation
+# Jarvis-Ai — stability and local visual navigation
 
 This is an incremental upgrade, not a replacement of the existing HUD, AI,
 voice, remote companion, workflows, or permission system.
@@ -8,6 +8,8 @@ Open the desired application first. Use its exact window title (from the existin
 window-list command). Then try:
 
 - `visual help`
+- `visual windows`
+- `visual preview Calculator | click <label>` (syntax-only, no desktop actions)
 - `visual inspect Calculator`
 - `visual run Calculator | click <exact button label> | expect <expected label>`
 
@@ -25,8 +27,8 @@ with Tesseract installed on PATH.
 
 ## Stability changes
 - Update source before installing dependencies on Windows.
-- Protect newly saved scalar legacy API keys with Windows DPAPI.
-- Write legacy memory atomically; refuse to overwrite damaged JSON.
+- Protect newly saved scalar legacy API keys with Windows DPAPI; use the shared key registry in the legacy Gemini adapter.
+- Write legacy memory atomically; refuse to overwrite damaged JSON while preserving valid entries from mixed legacy lists.
 - Bound remote connection worker count at 24.
 - Include network and browser assets in Android CI triggers.
 - Add Windows service smoke tests alongside existing Ubuntu regression checks.

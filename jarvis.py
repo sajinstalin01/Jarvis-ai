@@ -1265,7 +1265,7 @@ class JarvisBridge:
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
             return False
-        if body.casefold().startswith(("visual help", "visual inspect ", "visual run ")):
+        if re.match(r"^visual\s+(?:help|windows|inspect|preview|run)(?:\s|$)", body, re.I):
             navigator = getattr(self, "visual_navigator", None)
             if navigator is not None:
                 report = navigator.dispatch(body, self._ai_cancel)
