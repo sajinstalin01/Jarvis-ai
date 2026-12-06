@@ -757,7 +757,7 @@ Safety: no arbitrary shell commands, automatic plugin execution, or background s
         with self.db() as c: rows=c.execute("SELECT name,COUNT(*) n,AVG(ms) avg,MAX(ms) mx FROM timings GROUP BY name ORDER BY n DESC LIMIT 25").fetchall()
         return "\n".join(f"{r['name']}: {r['n']} run(s), avg {r['avg']:.1f} ms, max {r['mx']:.1f} ms" for r in rows) or "No timings yet; run files index or vision screenshot."
     def companion(self):
-        return "Uses existing authenticated JARVIS remote API. Start with remote server start. Default is loopback; LAN access must be explicitly enabled on a trusted network. Transport is HTTP, not TLS; never expose publicly. A separate Android companion app is not included."
+        return "Open Controls → Remote Access on the desktop. In JARVIS Remote for Android, tap Scan desktop QR and confirm the address. A phone browser can also pair. Select a trusted local Wi-Fi, private VPN, or HTTPS route in Phone network settings."
     def proactive_set(self,on):
         (self.data/"proactive_settings.json").write_text(json.dumps({"enabled":bool(on),"updated_at":datetime.now().isoformat()},indent=2),encoding="utf-8")
         return "Proactive suggestions "+("enabled" if on else "disabled")+"; no background monitor started."

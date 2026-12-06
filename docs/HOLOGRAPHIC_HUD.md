@@ -71,6 +71,8 @@ If a new OpenWeather key is rejected, verify it in your account and allow time f
 
 On the PC, open **Controls → Remote Access** and approve phone access when prompted. Scan the displayed QR code with your phone camera and open the link to pair automatically. You can also open the address and enter the key manually. Each browser gets its own session credential. Keep JARVIS open during the session, which lasts ten minutes.
 
+On Android 8.0 and newer, install JARVIS Remote and choose **Scan desktop QR** to open a native control panel. Confirm the desktop address after scanning. The app receives its own device credential. **Enter address and key** also works without camera access. [Android download and installation](../android/README.md)
+
 Choose a route in **Settings → Desktop & Branding → Phone network**.
 
 - **Direct local Wi-Fi** works without a VPN or a certificate. Connect the PC and phone to the same trusted local network. The PC can use Ethernet if it shares the phone's Wi-Fi subnet. This option uses unencrypted HTTP for companion controls. File sharing requires HTTPS or a private VPN. If Windows asks, allow Python on the **Private** network profile. Pairing may fail on guest Wi-Fi that blocks traffic between devices.

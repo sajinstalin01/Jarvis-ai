@@ -162,6 +162,8 @@ On desktops with a system tray, right-click the JARVIS icon for **Show/Hide JARV
 
 Open **Controls → Remote Access** on the PC and scan the QR to pair. **Direct local Wi-Fi** works on the same trusted network without a VPN. **Automatic** prefers configured private VPN or HTTPS routes. Use **Check link** if your phone reports a refused connection. [Phone companion setup](docs/HOLOGRAPHIC_HUD.md#phone-companion-setup)
 
+**Android 8.0 or newer** can use the native JARVIS Remote app. Install the APK, tap **Scan desktop QR**, and confirm the PC address. Manual pairing is available when the camera is unavailable. [Download the signed Android APK](https://github.com/sajinstalin01/Jarvis-ai/raw/refs/heads/main/android/downloads/JarvisRemote.apk) · [Android setup and source build](android/README.md)
+
 The companion shows system readings, a weather chart, installed apps, open app windows, and available voice and desktop controls. With Windows app permissions enabled, it can open apps and bring forward, minimize, maximize, restore, or request a close for running windows. Each browser receives its own credential for the ten-minute session. The PC can share a selected folder over HTTPS or private VPN. **Rotate Key** disconnects paired browsers and replaces the pairing key. **Stop Session** ends remote access. [Files and installed apps](docs/HOLOGRAPHIC_HUD.md#files-and-installed-apps)
 
 ## Desktop, memory and voice controls
@@ -306,7 +308,7 @@ Enter the command "features" in JARVIS chat for the complete command list.
 - Universal search: "find <words>" searches repo names, registered projects and indexed files.
 - Backup/recovery: "backup create", "backup status", "backup restore stage <zip>". Backups exclude secrets/local databases; restore extracts to staging and never overwrites live files automatically.
 - Performance profiler: "profile report" shows timings for instrumented operations.
-- Cross-device companion: "companion status" documents the existing authenticated remote API. A dedicated Android companion app is not included. The current API uses HTTP; do not expose it publicly.
+- The `companion status` command explains how to pair the native Android app or a phone browser with the desktop. [Remote access setup](docs/HOLOGRAPHIC_HUD.md#phone-companion-setup)
 - Proactive context: "proactive on/off/status/check" optionally queries the active window if pygetwindow is installed. No continuous monitoring.
 - Desktop agent: "agent plan" and "agent approve:" provide planning and a small read-only action allow-list; unrestricted mouse/keyboard automation remains disabled pending a platform-specific approval layer.
 - Natural voice: existing turn-based voice remains; this feature pack does not claim full-duplex streaming speech.

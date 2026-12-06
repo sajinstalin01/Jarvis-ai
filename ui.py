@@ -3862,7 +3862,7 @@ class RemoteKeyOverlay(QWidget):
 
         hint = ("PC-only preview. A phone cannot open this address."
                 if not auto_login_url
-                else "Scan with your phone’s camera and open the link to pair.")
+                else "Scan with JARVIS Remote for Android or your phone camera.")
         lay.addWidget(_lbl(hint, 9, color=C.TEXT))
 
         if bind_error:

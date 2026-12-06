@@ -1,0 +1,45 @@
+name: Android remote
+on:
+  push:
+    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', '.github/workflows/android-remote.yml']
+  pull_request:
+    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', '.github/workflows/android-remote.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install SDK and test dependencies
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          python -m pip install 'qrcode[pil]>=7,<9'
+      - name: Test desktop QR interoperability and build from source
+        run: |
+          python android/test.py
+          python android/build.py
+      - name: Verify signed download matches compiled bytecode and resources
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs android/downloads/JarvisRemote.apk | tee /tmp/jarvis-signature
+          grep -F 'certificate SHA-256 digest: 28c98e55d70ca4f6a92cc41b4ee75f92058599ea726e2b3174c1775b7b26ff9c' /tmp/jarvis-signature
+          python android/tests/verify_apk.py
+      - name: Allow emulator acceleration on the test runner
+        run: sudo chmod a+rw /dev/kvm
+      - name: Install, launch and pair with JARVIS
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 32
+          arch: x86_64
+          disable-animations: true
+          script: python android/tests/emulator_smoke.py
