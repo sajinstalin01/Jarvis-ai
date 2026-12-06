@@ -230,6 +230,8 @@ class JarvisBridge:
         self.ui._win.app_window_action = self.app_control.app_window_action
         from pc_operator import PCOperator
         self.pc_operator = PCOperator(self.app_control.permissions, self.app_control._confirm)
+        from core.visual_navigation import VisualNavigator
+        self.visual_navigator = VisualNavigator(self.app_control.permissions, self.app_control._confirm)
         from features.device_integrations import DeviceIntegrationHub
         from features.system_watch import SystemWatch
         self.device_hub = DeviceIntegrationHub(ROOT, confirm=self.app_control._confirm)
@@ -1263,6 +1265,13 @@ class JarvisBridge:
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
             return False
+        if re.match(r"^visual\s+(?:help|windows|inspect|preview|run)(?:\s|$)", body, re.I):
+            navigator = getattr(self, "visual_navigator", None)
+            if navigator is not None:
+                report = navigator.dispatch(body, self._ai_cancel)
+                if report is not None:
+                    self._log_answer(report)
+                    return False
         whatsapp = self.app_control.whatsapp_request(body)
         if whatsapp and whatsapp.action in {"send", "send_selected", "save_contact"}:
             self._log_answer(self.app_control.run_whatsapp(whatsapp))

@@ -16,6 +16,17 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto error
 )
 call .venv\Scripts\activate.bat
+if /i not "%~1"=="--install-only" (
+  if exist .git (
+    echo.
+    echo Checking GitHub for JARVIS updates using update_config.json...
+    ".venv\Scripts\python.exe" auto_update.py
+    if errorlevel 1 echo Update was skipped or failed. JARVIS will still start.
+    echo.
+  ) else (
+    echo This folder is not a Git checkout. GitHub auto-update is unavailable.
+  )
+)
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 if errorlevel 1 echo Warning: pip upgrade failed; continuing...
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
@@ -29,15 +40,6 @@ if /i "%~1"=="--install-only" (
   exit /b 0
 )
 
-if exist .git (
-  echo.
-  echo Checking GitHub for JARVIS updates using update_config.json...
-  ".venv\Scripts\python.exe" auto_update.py
-  if errorlevel 1 echo Update was skipped or failed. JARVIS will still start.
-  echo.
-) else (
-  echo This folder is not a Git checkout. GitHub auto-update is unavailable.
-)
 
 ".venv\Scripts\python.exe" jarvis.py
 set "JARVIS_EXIT_CODE=%errorlevel%"

@@ -1,9 +1,9 @@
 name: Android remote
 on:
   push:
-    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', '.github/workflows/android-remote.yml']
+    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', 'remote_network.py', 'assets/remote/**', '.github/workflows/android-remote.yml']
   pull_request:
-    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', '.github/workflows/android-remote.yml']
+    paths: ['android/**', 'jarvis_remote.py', 'remote_files.py', 'remote_network.py', 'assets/remote/**', '.github/workflows/android-remote.yml']
 
 permissions:
   contents: read
