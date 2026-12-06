@@ -771,9 +771,11 @@ class CommandDashboard(QWidget):
             "memory": (("Open Memory Core", "memory", win._open_memory_panel),
                        ("Search conversation history", "search", lambda: self.go("chat"))),
             "keys": (("Manage API key pools", "key", win._open_api_key_settings),
+                     ("Provider latency and cost", "pulse", self.open_provider_usage),
                      ("Check connections", "pulse", self.check_providers),
                      ("Set provider and model", "settings", win._open_providers)),
             "settings": (("Theme Collection", "grid", self.open_theme_gallery),
+                         ("Command palette · Ctrl+K", "search", self.open_command_palette),
                          ("Tool permissions", "key", lambda: self.command("manage jarvis tools", show_chat=False)),
                          ("HUD appearance", "reactor", self.open_preferences),
                          ("All JARVIS settings", "settings", win._open_settings_hub),
@@ -889,6 +891,27 @@ class CommandDashboard(QWidget):
         if page not in {"files", "tools"}:
             layout.addStretch(1)
         return view
+
+    def open_provider_usage(self):
+        from provider_dashboard import ProviderDashboard
+        dialog = ProviderDashboard(self, getattr(self.window_owner, "provider_usage", None))
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def open_command_palette(self):
+        from desktop_command_palette import CommandPalette
+        entries = [("Provider latency and cost", "Analytics", self.open_provider_usage)]
+        entries.extend((name, "Page", lambda page=page: self.go(page)) for page, name, _ in _NAV)
+        entries.extend((title, "Quick action", lambda key=key: self._run_action(key))
+                       for key, _, title, _, _ in self._ACTIONS)
+        dialog = CommandPalette(self, entries, self.command)
+        try:
+            if dialog.exec() and dialog.selected_action:
+                dialog.selected_action()
+        finally:
+            dialog.deleteLater()
 
     def _place_workspace_actions(self, grid, actions):
         for index, action in enumerate(actions):

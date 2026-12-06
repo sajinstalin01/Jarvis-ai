@@ -5,6 +5,8 @@ import os
 import re
 from typing import Any
 
+from core.provider_usage import ResponseCancelled, measure
+
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GROQ_MODEL_FALLBACKS = (DEFAULT_GROQ_MODEL, "qwen/qwen3.8-27b")
@@ -71,16 +73,14 @@ class ReplyPrefixFilter:
         self.prefix = ""
 
 
-class ResponseCancelled(Exception):
-    """Raised between streaming chunks when the caller cancels a response."""
-
-
-def _collect_stream(chunks, extract, on_delta, cancelled):
+def _collect_stream(chunks, extract, on_delta, cancelled, observe=None):
     parts = []
     try:
         for chunk in chunks:
             if cancelled():
                 raise ResponseCancelled
+            if observe:
+                observe(chunk)
             text = extract(chunk)
             if text:
                 parts.append(text)
@@ -146,23 +146,25 @@ def _groq_response(
         try:
             if on_delta:
                 on_delta("", True)
-            response = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_message},
-                    *(context or [])[-16:],
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.7 if temperature is None else temperature,
-                max_tokens=1200,
-                **({"stream": True} if on_delta else {}),
-            )
-            if on_delta:
-                return _collect_stream(
-                    response, lambda chunk: chunk.choices[0].delta.content if chunk.choices else None,
-                    on_delta, cancelled,
-                ), model
-            return response.choices[0].message.content or "No response returned.", model
+            with measure("groq", model) as usage:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_message},
+                        *(context or [])[-16:],
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.7 if temperature is None else temperature,
+                    max_tokens=1200,
+                    **({"stream": True} if on_delta else {}),
+                )
+                if on_delta:
+                    return _collect_stream(
+                        response, lambda chunk: chunk.choices[0].delta.content if chunk.choices else None,
+                        on_delta, cancelled, usage.groq,
+                    ), model
+                usage.groq(response)
+                return response.choices[0].message.content or "No response returned.", model
         except Exception as exc:
             last_error = exc
             if _is_model_not_found(exc):
@@ -218,8 +220,10 @@ def generate_response(
         messages = [{"role": "system", "content": system_message}, *context[-16:], {"role": "user", "content": prompt}]
         if on_delta:
             on_delta("", True)
-        result = request_chat(model, messages, timeout=timeout or 45, stream=bool(on_delta), temperature=temperature)
-        answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
+        with measure("ollama", model) as usage:
+            result = request_chat(model, messages, timeout=timeout or 45, stream=bool(on_delta),
+                                  temperature=temperature, on_usage=usage.tokens)
+            answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
         return answer, f"OLLAMA ({model})"
 
     # Explicit arguments (including an empty string) retain their historic meaning
@@ -245,7 +249,7 @@ def generate_response(
     if not (groq_keys or gemini_keys or openai_keys):
         raise RuntimeError("AI isn't configured. Add a Groq, Gemini or OpenAI key under API Management.")
 
-    def gemini_answer(key):
+    def gemini_answer(key, usage):
         from google import genai
 
         options = ({"http_options": {"timeout": max(1, round(timeout * 1000))}}
@@ -258,13 +262,14 @@ def generate_response(
                 chunks = client.models.generate_content_stream(
                     model=gemini_model, contents=_gemini_contents(prompt, context, system_message), **config,
                 )
-                answer = _collect_stream(chunks, lambda chunk: chunk.text, on_delta, cancelled)
+                answer = _collect_stream(chunks, lambda chunk: chunk.text, on_delta, cancelled, usage.gemini)
                 return answer, f"GEMINI ({gemini_model})"
             response = client.models.generate_content(
                 model=gemini_model,
                 contents=_gemini_contents(prompt, context, system_message),
                 **config,
             )
+            usage.gemini(response)
             return response.text or "No response returned.", f"GEMINI ({gemini_model})"
         finally:
             close = getattr(client, "close", None)
@@ -287,7 +292,8 @@ def generate_response(
                 raise ResponseCancelled
             try:
                 if provider == "gemini":
-                    return gemini_answer(candidate_key)
+                    with measure("gemini", gemini_model) as usage:
+                        return gemini_answer(candidate_key, usage)
                 if provider == "openai":
                     from providers.openai_chat import DEFAULT_MODEL, request_chat
                     model = openai_model or os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
@@ -295,8 +301,10 @@ def generate_response(
                                 {"role": "user", "content": prompt}]
                     if on_delta:
                         on_delta("", True)
-                    result = request_chat(candidate_key, model, messages, timeout or 20, bool(on_delta))
-                    answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
+                    with measure("openai", model) as usage:
+                        result = request_chat(candidate_key, model, messages, timeout or 20, bool(on_delta),
+                                              on_usage=usage.tokens)
+                        answer = _collect_stream(result, str, on_delta, cancelled) if on_delta else result
                     return answer, f"OPENAI ({model})"
                 answer, actual_model = _groq_response(
                     prompt, candidate_key, groq_model, context=context, system_message=system_message,

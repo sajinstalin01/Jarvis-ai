@@ -505,6 +505,8 @@ class SettingsHubOverlay(QWidget):
             ("Customise assistant", "customise"),
             ("Engine & AI providers", "providers"),
             ("API Management", "api_keys"),
+            ("Provider latency and cost", "provider_usage"),
+            ("Command palette · Ctrl+K", "palette"),
             ("Desktop & Branding", "desktop_preferences"),
             ("Calendar & Briefings", "calendar"),
             ("Show daily briefing", "cmd:briefing"),

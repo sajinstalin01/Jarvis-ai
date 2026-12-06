@@ -204,6 +204,12 @@ class JarvisBridge:
         self.ui = ui
         self._reminder_stop = threading.Event()
         self._session_storage = None
+        from core import provider_usage
+        self.ui._win.provider_usage, _ = self._open_local_store(
+            "Provider usage", lambda: provider_usage.UsageStore(ROOT / "jarvis_data" / "provider_usage.sqlite3"),
+            lambda folder: provider_usage.UsageStore(folder / "provider_usage.sqlite3"),
+        )
+        provider_usage.desktop_store = self.ui._win.provider_usage
         self.store, memory_persistent = self._open_local_store(
             "Memory and history", JarvisStore, lambda folder: JarvisStore(folder / "jarvis.sqlite3"),
         )

@@ -4457,6 +4457,9 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
+        self._palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._palette_shortcut.setAutoRepeat(False)
+        self._palette_shortcut.activated.connect(self._dashboard.open_command_palette)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -5932,6 +5935,8 @@ class MainWindow(QMainWindow):
                 "customise": self._open_customize,
                 "providers": self._open_providers,
                 "api_keys": self._open_api_key_settings,
+                "provider_usage": self._dashboard.open_provider_usage,
+                "palette": self._dashboard.open_command_palette,
                 "desktop_preferences": self._open_desktop_preferences,
                 "calendar": self._open_calendar_settings,
                 "audio": self._open_audio_devices,

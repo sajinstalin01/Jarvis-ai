@@ -28,6 +28,12 @@ Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **
 
 ## Central Settings Hub
 
+**Keyboard Command Palette.** Press **Ctrl+K** in the Windows desktop app, or open **Settings → Command palette**. Type to find a page or quick action, use the arrow keys to select it, and press Enter. Select **Run typed command** to send your own text through the normal JARVIS command handler. Escape dismisses the palette.
+
+**AI Provider Latency and Cost.** Open **API Management → Provider latency and cost** or find it with **Ctrl+K**. Compare Groq, Gemini, OpenAI and local Ollama across today, seven days or thirty days (UTC). Each row shows attempts, failures, cancellations, average completed-response latency and reported token totals. Retries handled by JARVIS count separately.
+
+Select a cloud model and choose **Edit model rates** to enter your plan's input and output prices in USD per million tokens. Estimates apply those rates to historical reported usage. A dash means usage or pricing is unavailable. Coverage shows how many attempts supplied complete token counts. Local Ollama has zero cloud API cost. This dashboard measures desktop chat requests, including streamed replies and requests the assistant makes to interpret commands. Daily totals and rates are saved locally in `jarvis_data/provider_usage.sqlite3`. Prompts, replies and API keys are excluded.
+
 ### Windows and WhatsApp voice commands
 
 The microphone and text box accept the same commands. Open **Settings → Tool permissions** to enable or disable individual capabilities. You can also say `enable JARVIS tool process control`, `disable JARVIS tool app launching`, or `disable plugin <installed plugin ID>`.

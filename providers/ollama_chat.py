@@ -32,7 +32,7 @@ def installed_models():
                  and isinstance(row.get("name"), str))
 
 
-def request_chat(model, messages, *, timeout, stream, temperature=None):
+def request_chat(model, messages, *, timeout, stream, temperature=None, on_usage=None):
     if (not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,100}", model)
             or model.casefold().endswith((":cloud", "-cloud"))
             or model not in installed_models()):
@@ -52,6 +52,8 @@ def request_chat(model, messages, *, timeout, stream, temperature=None):
                 if isinstance(content, str) and content:
                     yield content
                 if reply.get("done"):
+                    if on_usage:
+                        on_usage(reply.get("prompt_eval_count"), reply.get("eval_count"))
                     break
 
     if stream:
