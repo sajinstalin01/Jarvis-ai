@@ -17,7 +17,7 @@ Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **
 - **System tray** can show or hide the dashboard, mute the microphone and speech, open a briefing, or quit JARVIS.
 - Groq AI with Gemini fallback using keys from local `.env`; requests include recent conversation turns and saved user memories to support natural follow-ups.
 - Local commands: time/date/system info, safe arithmetic calculator, browser search and website shortcuts.
-- **Expanded PC operator:** mouse click/move/scroll/drag, restricted keyboard keys/hotkeys, app-window focus/minimize/maximize/restore/close/move across monitors, monitor enumeration, CPU/RAM/disk/network/GPU telemetry, Windows Wi-Fi/Bluetooth/display/sound settings, master volume and supported brightness, power-plan selection, and shutdown/restart/sleep/logout. Desktop input, window control, system settings and system power are enabled by default inside JARVIS; every action still requires its own confirmation. This does not bypass Windows/UAC or third-party app permissions. Messaging, calls and literal typing remain opt-in. Natural-language shortcuts include “show PC resources”, “open Wi-Fi settings”, “set volume to 50%”, “click at 500,300”, “minimize window Notepad”, and “shut down computer”.
+- **Expanded PC operator:** mouse click/move/scroll/drag, restricted keyboard keys/hotkeys, app-window focus/minimize/maximize/restore/close/move across monitors, monitor enumeration, CPU/RAM/disk/network/GPU telemetry, Windows Wi-Fi/Bluetooth/display/sound settings, master volume and supported brightness, power-plan selection, and shutdown/restart/sleep/logout. Desktop input, window control, system settings and system power are enabled by default inside JARVIS; window placement and other reversible controls run directly. Closing windows, sending input that can change app data, and power actions ask for confirmation. This does not bypass Windows/UAC or third-party app permissions. Messaging, calls and literal typing remain opt-in. Natural-language shortcuts include “show PC resources”, “open Wi-Fi settings”, “set volume to 50%”, “click at 500,300”, “minimize window Notepad”, and “shut down computer”.
 - **Authenticated remote control:** start/stop from the sidebar. Supports remote status, launching an allow-listed app and locking the session. No arbitrary shell, remote file browsing or remote power commands.
 - **Expanded Windows shortcuts:** Notepad, Calculator, Paint, File Explorer, Task Manager, Settings, Snipping Tool, PowerShell, Terminal, Command Prompt, Control Panel, Device Manager, Disk Management, Services, Event Viewer, Task Scheduler, System Information, Resource Monitor, Registry Editor, Windows Security, Magnifier, On-Screen Keyboard, Remote Desktop, Character Map, System Configuration, Computer Management, Performance Monitor, Disk Cleanup, DirectX Diagnostic, Windows Memory Diagnostic, Programs and Features, Network Connections, Windows Firewall, Sound Settings, Mouse Settings, Internet Properties, System Properties, Power Options, Local Users and Groups, Group Policy Editor, Certificate Manager and Steps Recorder.
 - **Expanded third-party shortcuts:** Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, VS Code, Visual Studio, Android Studio, PyCharm, IntelliJ IDEA, Git Bash, GitHub Desktop, Cursor, Windsurf, Sublime Text, Postman, Docker Desktop, Jupyter Notebook, Anaconda Navigator, MySQL Workbench, DBeaver, FileZilla, VLC, OBS Studio, Discord, Telegram, WhatsApp Desktop, Spotify, Zoom, Microsoft Teams, Slack, Notion, Obsidian, Dropbox, OneDrive, Google Drive, Steam, Epic Games Launcher, 7-Zip, WinRAR, Notepad++, Photoshop, Premiere Pro, After Effects, GIMP, Blender, Audacity, HandBrake, DaVinci Resolve and Figma.
@@ -323,7 +323,7 @@ All feature databases and registries stay under the ignored local jarvis_data fo
 
 ## Permission-gated PC operator
 
-Windows 10/11 is the primary target. Mouse/keyboard input, window management, system settings navigation and power actions are disabled until individually granted and still ask for confirmation for every action. Operating-system permission and UAC boundaries remain in force.
+On a fresh Windows installation, JARVIS enables desktop input, window control, system settings and system power in its local preferences. You can revoke each capability. With window control enabled, focus, placement and resizing run directly. Closing a window requires confirmation.
 
 Grant only the capabilities you need:
 - `grant permission desktop input` — mouse, foreground typing, scrolling, dragging and a restricted keyboard/hotkey allow-list.
@@ -338,7 +338,7 @@ Install optional dependencies with `python -m pip install -r requirements.txt`. 
 
 ## Permission-gated PC operator
 
-Windows 10/11 is the primary target. Mouse/keyboard input, window management, system settings navigation and power actions are disabled until individually granted and still ask for confirmation for every action. Operating-system permission and UAC boundaries remain in force.
+See the PC operator permissions above for the current defaults and confirmation behavior.
 
 Grant only the capabilities you need: `grant permission desktop input`, `grant permission window control`, `grant permission system settings`, or `grant permission system power`. Use `permissions` to inspect access and `revoke permission system power` to disable power actions.
 
@@ -348,9 +348,15 @@ Install optional dependencies with `python -m pip install -r requirements.txt`. 
 
 ## Expanded PC operator controls
 
+**File Manager → Manage files** creates files and folders, renames items, copies or moves them between folders or drives, and sends selected items to the Recycle Bin after confirmation. The same actions accept voice or typed commands. Try `show my drives`, `open drive D`, `create folder Projects in Documents`, or `copy file "D:\Work\notes.txt" to Downloads`. Windows handles transfers under your signed-in account. [File command examples](docs/FILE_MANAGER.md)
+
+In **PC Control → Windows Settings catalog**, select a page and choose **Read switches**. JARVIS lists the names and current states that Windows exposes. Select an available switch and choose **Turn on** or **Turn off**. Voice and text also accept `list switches in Bluetooth` and `set Windows setting Night light to on in Display`. Windows build, hardware, display language and organization policies affect which controls are available.
+
+Use `pc windows` to see window titles. JARVIS prefers an exact title and accepts a partial title when it identifies one window. For example, `pc window focus Jarvis-ai — Visual Studio Code` can bring the repository's editor to the front. Placement accepts negative coordinates and wide multi-monitor layouts. The requested rectangle must overlap the Windows virtual desktop.
+
 New commands: `pc volume set 50`, `pc brightness set 60`, `pc power plan balanced`, `pc power plan high performance`, `pc power plan power saver`, `pc window switch Chrome`, and `pc window monitor Chrome 2`. Use `pc monitors` to list display numbers first. Natural-language aliases include “set volume to 45 percent”, “show open windows”, and “switch power plan to balanced”.
 
-Volume level control uses the optional Windows-only `pycaw` package. Brightness uses Windows WMI and only works with compatible monitors. Power-plan switching uses Windows `powercfg`. Wi-Fi and Bluetooth commands open Windows Settings for manual changes rather than bypassing operating-system controls. Each setting change still requires the JARVIS permission and an action confirmation; multi-monitor window placement requires window-control permission.
+Volume level control uses the optional Windows-only `pycaw` package. Brightness uses Windows WMI and only works with compatible monitors. Power-plan switching uses Windows `powercfg`. Use Windows Settings to open Wi-Fi and Bluetooth pages or read their available switches. Named switch changes require confirmation. Moving a window between displays uses the window-control permission.
 
 ## JARVIS persona and natural-language routing
 

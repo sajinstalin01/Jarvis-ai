@@ -3,17 +3,22 @@ import os
 from pathlib import Path
 from threading import Thread
 
-from PyQt6.QtCore import QDir, QModelIndex, QUrl, pyqtSignal
+from PyQt6.QtCore import QDir, QModelIndex, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFileSystemModel
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton,
     QTreeView, QVBoxLayout, QWidget,
 )
 
 
 class DriveBrowser(QWidget):
-    def __init__(self):
+    operation_finished = pyqtSignal(str)
+
+    def __init__(self, paused=lambda: False):
         super().__init__()
+        self.paused = paused
+        self.busy = False
+        self.operation_finished.connect(self._finished)
         self.model = QFileSystemModel(self)
         self.model.setReadOnly(True)
         self.show_hidden(False)
@@ -21,6 +26,7 @@ class DriveBrowser(QWidget):
         self.path.setAccessibleName("Folder path")
         self.path.returnPressed.connect(lambda: self.navigate(self.path.text()))
         self.notice = QLabel()
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setWordWrap(True)
         self.tree = QTreeView()
         self.tree.setModel(self.model)
@@ -42,6 +48,14 @@ class DriveBrowser(QWidget):
         button("Go", lambda: self.navigate(self.path.text()))
 
         footer = QHBoxLayout()
+        manage = QPushButton("Manage files")
+        menu = QMenu(manage)
+        for title, action in (("New file…", "file"), ("New folder…", "folder"), ("Rename…", "rename"),
+                              ("Copy to folder…", "copy"), ("Move to folder…", "move"),
+                              ("Move to Recycle Bin…", "recycle")):
+            menu.addAction(title, lambda checked=False, key=action: self._menu_request(key))
+        manage.setMenu(menu)
+        footer.addWidget(manage)
         for title, callback in (("Open selected", self.open_selected), ("Copy path", self.copy_selected)):
             control = QPushButton(title)
             control.clicked.connect(callback)
@@ -57,9 +71,110 @@ class DriveBrowser(QWidget):
         layout.addWidget(self.notice)
         self.navigate(Path.home())
 
+    def _menu_request(self, action):
+        from features.desktop_files import FileRequest
+        base = self.model.filePath(self.tree.rootIndex()) if self.tree.rootIndex().isValid() else ""
+        if action in {"file", "folder"}:
+            if not base:
+                self.notice.setText("Open the destination folder first.")
+                return
+            name, ok = QInputDialog.getText(self, "Create " + action, "Name")
+            if ok and name:
+                self.run_request(FileRequest("create", name, base, action))
+            return
+        index = self.tree.currentIndex()
+        if not index.isValid():
+            self.notice.setText("Select a file or folder first.")
+            return
+        source = Path(self.model.filePath(index))
+        target = ""
+        if action == "rename":
+            target, ok = QInputDialog.getText(self, "Rename", "New name", text=source.name)
+            if not ok or not target:
+                return
+        if action in {"copy", "move"}:
+            target = QFileDialog.getExistingDirectory(self, "Destination folder", base)
+            if not target:
+                return
+        self.run_request(FileRequest(action, str(source), target, "folder" if self.model.isDir(index) else "file"))
+
+    def run_request(self, request, on_complete=None):
+        from features.desktop_files import apply_file_request, location
+        index = self.tree.rootIndex()
+        base = Path(self.model.filePath(index)) if index.isValid() else None
+        try:
+            if self.paused():
+                raise ValueError("Resume JARVIS commands to manage files.")
+            if request.action == "drives":
+                self.show_drives()
+                roots = ", ".join(d.absolutePath() for d in QDir.drives())
+                return "Available drives: " + roots
+            if request.action == "browse":
+                folder = location(request.source, base)
+                if not self.navigate(folder):
+                    return self.notice.text()
+                return f"Browsing {folder}"
+            if request.action in {"open", "reveal"}:
+                path = location(request.source, base)
+                if not path.is_file():
+                    raise ValueError("The requested file could not be found.")
+                if request.action == "reveal":
+                    if not self.navigate(path.parent):
+                        return self.notice.text()
+                    item = self.model.index(str(path))
+                    self.tree.setCurrentIndex(item)
+                    self.tree.scrollTo(item)
+                    return f"Showing {path.name}"
+                documents = {".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+                             ".wav", ".mp3", ".mp4", ".flac"}
+                if path.suffix.casefold() not in documents and QMessageBox.question(
+                        self, "Open with Windows", f"Open {path} using its Windows file association?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return "Opening the file was cancelled."
+                if self.paused() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                    raise ValueError("Windows could not open the requested file.")
+                return f"Requested opening {path.name}"
+            if self.busy:
+                raise ValueError("Wait for the current file operation to finish.")
+            if request.action == "recycle":
+                path = location(request.source, base)
+                if QMessageBox.question(self, "Recycle selected item", f"Move {path} to the Recycle Bin?",
+                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    self.notice.setText("Recycling cancelled.")
+                    return self.notice.text()
+                if self.paused():
+                    raise ValueError("File operation cancelled while JARVIS was paused.")
+        except (OSError, ValueError, RuntimeError) as error:
+            self.notice.setText(str(error))
+            return self.notice.text()
+        self.busy = True
+        self._on_complete = on_complete
+        self.notice.setText(f"File operation in progress: {request.action}")
+        def work():
+            try:
+                report = apply_file_request(request, base)
+            except Exception as error:
+                report = f"File operation failed: {error}"
+            try:
+                self.operation_finished.emit(report)
+            except RuntimeError:
+                pass  # The desktop closed.
+        Thread(target=work, daemon=True, name="JarvisFileOperation").start()
+        return self.notice.text()
+
+    def _finished(self, report):
+        self.busy = False
+        self.notice.setText(report)
+        callback, self._on_complete = self._on_complete, None
+        if callback:
+            callback(report)
+
     def show_drives(self):
         self.model.setRootPath("")
         self.tree.setRootIndex(QModelIndex())
+        self.tree.setCurrentIndex(QModelIndex())
         self.path.clear()
         self.path.setPlaceholderText("Choose a drive or enter a folder")
         self.notice.setText("Select a drive to browse it.")
@@ -83,7 +198,9 @@ class DriveBrowser(QWidget):
             return
         self.path.setText(str(path))
         self.tree.setRootIndex(self.model.setRootPath(str(path)))
+        self.tree.setCurrentIndex(QModelIndex())
         self.notice.clear()
+        return True
 
     def up(self):
         if not self.path.text():

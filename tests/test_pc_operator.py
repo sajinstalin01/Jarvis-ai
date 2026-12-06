@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import Mock, patch
 from pc_operator import PCOperator
 
 class PermissionStub:
@@ -44,6 +46,33 @@ class PCOperatorNaturalLanguageTests(unittest.TestCase):
         self.operator.dispatch("minimize window Notepad")
         self.operator.dispatch("switch to window Calculator")
         self.assertEqual(seen, [("minimize", "Notepad"), ("focus", "Calculator")])
+
+    def test_window_with_jarvis_in_its_title_is_controllable(self):
+        editor = Mock(title="Jarvis-ai — editor")
+        second = Mock(title="Jarvis-ai — editor settings")
+        with patch.object(self.operator, "winlist", return_value=[second, editor]), patch.object(
+                self.operator, "_window_pid", return_value=os.getpid() + 1):
+            self.assertIn("Requested focus", self.operator.dispatch("pc window focus Jarvis-ai — editor"))
+            self.assertIn("Multiple windows", self.operator.dispatch("pc window focus Jarvis-ai"))
+        editor.activate.assert_called_once_with()
+        second.activate.assert_not_called()
+
+    def test_assistant_ownership_and_close_revalidation(self):
+        target = Mock(title="Custom name")
+        with patch.object(self.operator, "winlist", return_value=[target]), patch.object(
+                self.operator, "_window_pid", side_effect=[os.getpid(), os.getpid()+1, os.getpid()+2]):
+            self.assertIn("own window", self.operator.window_action("focus", "Custom name"))
+            self.assertIn("cancelled", self.operator.window_action("close", "Custom name"))
+        target.close.assert_not_called()
+
+    def test_window_placement_uses_real_virtual_desktop_bounds(self):
+        target = Mock(title="Editor")
+        with patch("core.windows_tools.desktop_bounds", return_value=(-32000, 0, 40000, 2160)), patch.object(
+                self.operator, "_select_window", return_value=(target, 123)):
+            self.assertIn("Requested", self.operator.window_move("Editor", -30000, 0, 12000, 900))
+            self.assertIn("overlaps", self.operator.window_move("Editor", 9000, 0, 1200, 900))
+        target.moveTo.assert_called_once_with(-30000, 0)
+        target.resizeTo.assert_called_once_with(12000, 900)
     def test_lock_alias_routes_through_power_handler(self):
         seen = []
         self.operator.power = lambda action: seen.append(action) or "power-handler"

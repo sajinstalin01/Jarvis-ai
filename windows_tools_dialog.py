@@ -92,14 +92,40 @@ class WindowsToolsDialog(QDialog):
         self.setting_page.setEditable(True)
         self.setting_page.addItems(["home", *sorted((set(ALIASES) | PAGE_IDS) - {"home"})])
         form.addRow("Windows Settings page", self.setting_page)
-        self.setting_name = QLineEdit()
-        self.setting_name.setPlaceholderText("Exact switch label in Windows Settings")
+        self.setting_name = QComboBox()
+        self.setting_name.setEditable(True)
+        self.setting_name.lineEdit().setPlaceholderText("Exact switch label in Windows Settings")
+        self.setting_page.currentTextChanged.connect(lambda _: self.setting_name.clear())
         form.addRow("Switch", self.setting_name)
         layout.addLayout(form)
-        self._buttons(layout, ("Open page", lambda: self._status(self.operator.settings(self.setting_page.currentText()))),
-                      ("Turn on", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.text(), True)),
-                      ("Turn off", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.text(), False)))
+        self._buttons(layout, ("Control Panel", lambda: self._launch_windows("control.exe")),
+                      ("Open page", lambda: self._status(self.operator.settings(self.setting_page.currentText()))),
+                      ("Read switches", lambda: self.read_switches(self.setting_page.currentText())),
+                      ("Turn on", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.currentText(), True)),
+                      ("Turn off", lambda: self.change_switch(self.setting_page.currentText(), self.setting_name.currentText(), False)))
         layout.addStretch()
+
+    def read_switches(self, page):
+        from core.windows_settings import page_id
+        slug = page_id(page)
+        if not slug:
+            return self._status("Choose a specific Windows Settings page.")
+        if self.paused() or not self.manager.permissions.has("system_settings"):
+            return self._status("Resume commands and enable System settings to read switches.")
+        self.setting_page.setCurrentText(page)
+
+        def display(rows):
+            if page_id(self.setting_page.currentText()) != slug:
+                return "The selected Settings page changed. Read its switches again."
+            self.setting_name.clear()
+            for label, state, available in rows:
+                if available and self.setting_name.findText(label) < 0:
+                    self.setting_name.addItem(label)
+            lines = [f"{name} — {state}" + ("" if available else " (disabled)") for name, state, available in rows]
+            return "\n".join(lines) or "Windows exposed no named switches on this page."
+
+        return self._run("Read Windows switches", lambda stop: tools.list_windows_switches(
+            slug, lambda: stop() or not self.manager.permissions.has("system_settings")), display)
 
     def _tools_tab(self):
         from app_permissions import PERMISSION_INFO
@@ -133,7 +159,7 @@ class WindowsToolsDialog(QDialog):
         if not slug or not name.strip() or len(name) > 120:
             return self._status("Choose a known page and enter the switch label displayed by Windows.")
         self.setting_page.setCurrentText(page)
-        self.setting_name.setText(name)
+        self.setting_name.setCurrentText(name)
         action = "on" if enabled else "off"
         if self._approve("system_settings", "Change Windows setting", f"Turn {name} {action} on the {page} page?"):
             return self._run(f"Set {name} {action}", lambda stop: tools.set_windows_switch(
