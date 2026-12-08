@@ -65,6 +65,12 @@ Click the **⚙** header button, then **ALL SETTINGS & FEATURES** to open the ca
 
 PC-control permissions for desktop input, window management, system settings and system power are enabled by default for new installs and migrated older permission files. This enables JARVIS's own capability flags only; it cannot grant Windows/UAC or other application permissions. Sensitive actions continue to show a confirmation before execution. GUI actions are initiated on the Qt GUI thread, and chat commands are sent through the queued Qt signal to avoid cross-thread widget access.
 
+## Camera and optional startup verification
+
+Open **Settings → All Settings & Features → Camera preview** to select a webcam and start or stop its local preview. It is off until you press Start and stops when you close the preview. It does not record, save, or upload frames.
+
+On Windows 11, set up **Windows Hello** in **Windows Settings → Accounts → Sign-in options**, then open **Settings → All Settings & Features → Windows Hello startup verification**. The option is off by default. It will not be enabled until a verification succeeds. When enabled, a canceled, failed, or unavailable verification will not open the JARVIS dashboard. [Setup, limits and recovery](docs/CAMERA_AND_STARTUP_VERIFICATION.md)
+
 ## Quick start — Windows 10/11
 1. Install Python 3.10+ and Git; enable **Add Python to PATH**.
 2. Clone: `git clone https://github.com/sajinstalin01/Jarvis-ai.git`
