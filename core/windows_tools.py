@@ -91,11 +91,35 @@ def find_process(rows, target):
 
 def set_windows_switch(page, label, enabled, cancelled):
     """Change one named UI Automation toggle in the foreground Windows Settings app."""
+    if not label or len(label) > 120 or type(enabled) is not bool:
+        raise ValueError("Choose a switch and its desired state.")
+    return _settings_switches(page, label, enabled, cancelled)
+
+
+def list_windows_switches(page, cancelled):
+    """Read named toggles from the verified Settings page without changing them."""
+    return _settings_switches(page, None, None, cancelled)
+
+
+def _visible_toggles(items, label, unsupported):
+    from core.windows_settings import normalized
+    for item in items:
+        name = (item.element_info.name or "").strip()
+        if not name or (label is not None and normalized(name) != normalized(label)) or not item.is_visible():
+            continue
+        try:
+            toggle = item.iface_toggle
+        except (AttributeError, NotImplementedError, unsupported):
+            continue
+        yield name, toggle, item.is_enabled()
+
+
+def _settings_switches(page, label, enabled, cancelled):
     from core.windows_settings import ALIASES, PAGE_IDS, normalized
 
     _windows()
-    if page not in PAGE_IDS or not label or len(label) > 120:
-        raise ValueError("Choose a Windows Settings page and the exact switch label.")
+    if page not in PAGE_IDS:
+        raise ValueError("Choose a Windows Settings page.")
     try:
         from comtypes import CoInitialize, CoUninitialize
         from pywinauto import Desktop
@@ -156,13 +180,14 @@ def set_windows_switch(page, label, enabled, cancelled):
                 if not has_heading:
                     sleep(.18)
                     continue
-                for item in items:
-                    if (normalized(item.element_info.name or "") == normalized(label)
-                            and item.is_visible() and item.is_enabled()):
-                        try:
-                            matches.append(item.iface_toggle)
-                        except (AttributeError, NotImplementedError, NoPatternInterfaceError):
-                            continue
+                switches = []
+                for name, toggle, available in _visible_toggles(items, label, NoPatternInterfaceError):
+                    if label is None:
+                        switches.append((name, {0: "Off", 1: "On"}.get(toggle.CurrentToggleState, "Mixed"), available))
+                    elif available:
+                        matches.append(toggle)
+                if label is None and hwnd == active_settings() and not cancelled():
+                    return switches
                 if len(matches) > 1:
                     raise ValueError("Several switches have that name. Select the intended switch in Windows Settings.")
                 if matches and hwnd == active_settings() and not cancelled():
@@ -182,6 +207,8 @@ def set_windows_switch(page, label, enabled, cancelled):
             sleep(.18)
         if cancelled():
             raise InterruptedError("Cancelled.")
+        if label is None:
+            raise ValueError("Windows did not expose the selected Settings page. Open it manually and try again.")
         raise ValueError("Windows Settings did not expose that switch. Check the page, hardware and displayed label.")
     finally:
         CoUninitialize()

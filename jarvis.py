@@ -1179,6 +1179,7 @@ class JarvisBridge:
         }
         match = re.fullmatch(r"pc tools(?: (input|processes|hardware|clock|network|settings|tools))?", command)
         switch = setting_switch(raw)
+        inspect_switches = re.fullmatch(r"(?:show|list|read) (?:the )?(?:windows )?(?:settings )?switches (?:in|on|for) (.+)", raw, re.I)
         process = re.fullmatch(r"(end|terminate|suspend|pause|resume)\s+(?:(?:the|background)\s+)*(?:process|pid)\s+(?:pid\s+)?(.+)", raw, re.I)
         clock = re.fullmatch(r"(?:pc clock set|set (?:the )?(?:windows |system )?clock to)\s+(.+)", raw, re.I)
         typing = re.fullmatch(r"(?:pc keyboard background|type in background)\s+([^|]+)\|\s*(.+)", raw, re.I)
@@ -1187,7 +1188,7 @@ class JarvisBridge:
             page = "clock"
         if typing:
             page = "input"
-        if switch:
+        if switch or inspect_switches:
             page = "settings"
         if process:
             page = "processes"
@@ -1205,6 +1206,8 @@ class JarvisBridge:
             return panel.request_process(action, process[2].strip())
         if switch:
             return panel.change_switch(*switch)
+        if inspect_switches:
+            return panel.read_switches(inspect_switches[1].strip())
         if page == "processes" and "background" in command:
             return panel.show_processes("Background")
         if clock:
@@ -1272,6 +1275,17 @@ class JarvisBridge:
                 if report is not None:
                     self._log_answer(report)
                     return False
+        from features.desktop_files import parse_file_request
+        file_request = parse_file_request(body)
+        if file_request is not None:
+            dashboard = self.ui._win._dashboard
+            dashboard.go("files")
+            generation = self._command_generation
+            def speak_result(report):
+                if generation == self._command_generation and not self.ui.muted and not self._commands_paused:
+                    self._voice.speak(report)
+            self._log_answer(dashboard.drive_browser.run_request(file_request, speak_result if voice_turn else None))
+            return False
         whatsapp = self.app_control.whatsapp_request(body)
         if whatsapp and whatsapp.action in {"send", "send_selected", "save_contact"}:
             self._log_answer(self.app_control.run_whatsapp(whatsapp))

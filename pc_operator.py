@@ -1,4 +1,4 @@
-"""Permission-gated PC operator. Desktop actions are confirmed individually."""
+"""Desktop PC controls for the current user's Windows session."""
 import os, platform, re, subprocess
 class PCOperator:
  def __init__(self,permissions,confirm): self.permissions,self.confirm=permissions,confirm
@@ -126,6 +126,32 @@ class PCOperator:
   if platform.system()!="Windows":raise RuntimeError("Native window management currently requires Windows 10/11.")
   import pygetwindow
   return [w for w in pygetwindow.getAllWindows() if str(w.title).strip()]
+ @staticmethod
+ def _window_pid(window):
+  import ctypes
+  from ctypes import wintypes
+  pid = wintypes.DWORD()
+  hwnd = wintypes.HWND(window._hWnd)
+  if not ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+   raise ValueError("This window is no longer available. Run 'pc windows' to refresh.")
+  return pid.value
+
+ def _select_window(self, query):
+  term = query.strip().casefold()
+  if not term:
+   raise ValueError("Enter a window title from 'pc windows'.")
+  matches = [window for window in self.winlist() if term in window.title.casefold()]
+  exact = [window for window in matches if term == window.title.casefold()]
+  candidates = exact or matches
+  if not candidates:
+   raise ValueError("No visible window matched: " + query)
+  if len(candidates) > 1:
+   raise ValueError("Multiple windows matched: " + ", ".join(window.title for window in candidates[:8]))
+  window = candidates[0]
+  pid = self._window_pid(window)
+  if pid == os.getpid():
+   raise ValueError("Use the JARVIS window controls for the assistant's own window.")
+  return window, pid
  def windows(self):
   try:return "\n".join("• "+w.title for w in self.winlist()[:80]) or "No titled windows."
   except Exception as e:return "Window listing unavailable: "+str(e)
@@ -138,25 +164,25 @@ class PCOperator:
  def window_action(self,action,q):
   try:
    if not self.permissions.has("window_control"):return "Permission disabled. Use 'grant permission window control' first."
-   matches=[w for w in self.winlist() if q.casefold() in w.title.casefold()]
-   if not matches:return "No visible window matched: "+q
-   if len(matches)>1:return "Multiple windows matched; use a more specific title: "+", ".join(w.title for w in matches[:8])
-   w=matches[0]
-   if "jarvis" in w.title.casefold():return "Controlling the JARVIS window itself is blocked."
+   w, pid = self._select_window(q)
    ok,msg=self.approve("window_control","Window control",action.title()+" window '"+w.title+"'?",confirmation_required=(action=="close"))
    if not ok:return msg
+   if action == "close" and (self._window_pid(w) != pid or not self.permissions.has("window_control")):
+    return "Close cancelled because the window or its permission changed."
    {"minimize":w.minimize,"maximize":w.maximize,"restore":w.restore,"focus":w.activate,"close":w.close}[action]()
    return "Requested "+action+" for '"+w.title+"'."
   except Exception as e:return "Window action unavailable: "+str(e)
  def window_move(self,q,x,y,width,height):
-  if width<100 or height<80 or width>10000 or height>10000 or abs(x)>20000 or abs(y)>20000:return "Window geometry outside safe limits."
   try:
    if not self.permissions.has("window_control"):return "Permission disabled. Use 'grant permission window control' first."
-   matches=[w for w in self.winlist() if q.casefold() in w.title.casefold()]
-   if not matches:return "No visible window matched: "+q
-   if len(matches)>1:return "Multiple windows matched; use a more specific title: "+", ".join(w.title for w in matches[:8])
-   w=matches[0]
-   if "jarvis" in w.title.casefold():return "Controlling the JARVIS window itself is blocked."
+   from core.windows_tools import desktop_bounds
+   left, top, desktop_width, desktop_height = desktop_bounds()
+   if not (0 < width <= 2147483647 and 0 < height <= 2147483647
+           and -2147483648 <= x <= 2147483647 and -2147483648 <= y <= 2147483647):
+    return "Enter positive window dimensions and valid Windows coordinates."
+   if x >= left + desktop_width or y >= top + desktop_height or x + width <= left or y + height <= top:
+    return "Choose a position that overlaps the Windows virtual desktop."
+   w, _ = self._select_window(q)
    ok,msg=self.approve("window_control","Move/resize window",f"Move '{w.title}' to ({x},{y}), size {width}x{height}?",confirmation_required=False)
    if not ok:return msg
    w.restore();w.moveTo(x,y);w.resizeTo(width,height)
@@ -260,11 +286,7 @@ class PCOperator:
    displays=get_monitors()
    if index<1 or index>len(displays):return "Display number is out of range. Run 'pc monitors' first."
    if not self.permissions.has("window_control"):return "Permission disabled. Use 'grant permission window control' first."
-   matches=[w for w in self.winlist() if q.casefold() in w.title.casefold()]
-   if not matches:return "No visible window matched: "+q
-   if len(matches)>1:return "Multiple windows matched; use a more specific title: "+", ".join(w.title for w in matches[:8])
-   w=matches[0]
-   if "jarvis" in w.title.casefold():return "Controlling the JARVIS window itself is blocked."
+   w, _ = self._select_window(q)
    m=displays[index-1]
    width=min(max(int(m.width*.8),320),int(m.width))
    height=min(max(int(m.height*.8),240),int(m.height))

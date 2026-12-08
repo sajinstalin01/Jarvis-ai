@@ -820,6 +820,7 @@ class CommandDashboard(QWidget):
                 ("Plugins", "grid", win._open_plugin_manager), ("Plugin settings", "settings", win._open_plugin_settings),
             ),
             "files": (
+                ("Windows Disk Management", "pc", lambda: self.command("open disk management", show_chat=False)),
                 ("Find files", "search", self._find),
                 ("Common directories", "folder", lambda: self.command("fm dirs")),
                 ("File manager help", "folder", lambda: self.command("fm help")),
@@ -877,7 +878,9 @@ class CommandDashboard(QWidget):
             inner.addWidget(self._task_history)
             self._update_task_history()
         if page == "files":
-            inner.addWidget(DriveBrowser(), 1)
+            self.drive_browser = DriveBrowser(paused=lambda: self.window_owner._hud_work_paused)
+            self.drive_browser.operation_finished.connect(lambda report: self.window_owner._log_sig.emit("FILES: " + report))
+            inner.addWidget(self.drive_browser, 1)
         elif page == "tools":
             apps = QTabWidget()
             apps.addTab(InstalledAppsBrowser(getattr(win, "installed_app_names", None),
