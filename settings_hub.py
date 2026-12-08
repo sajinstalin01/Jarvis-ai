@@ -511,6 +511,7 @@ class SettingsHubOverlay(QWidget):
             ("Calendar & Briefings", "calendar"),
             ("Show daily briefing", "cmd:briefing"),
             ("Audio devices", "audio"),
+            ("Camera preview", "webcam"),
             ("Font collection", "fonts"),
         ])
         self._add_section(layout, "02  PC CONTROL & HARDWARE", [
@@ -540,6 +541,7 @@ class SettingsHubOverlay(QWidget):
             ("Remote-control setup", "remote"),
         ])
         self._add_section(layout, "06  PRIVACY, BACKUP & DIAGNOSTICS", [
+            ("Windows Hello startup verification", "startup_verification"),
             ("Security audit", "cmd:security audit"),
             ("Backup status", "cmd:backup status"),
             ("Create safe source backup", "cmd:backup create"),
@@ -562,6 +564,14 @@ class SettingsHubOverlay(QWidget):
     def _run(self, action):
         # Close this overlay first so the next overlay can own the foreground.
         self.hide()
+        if action == "webcam":
+            from webcam_dialog import show_webcam_dialog
+            show_webcam_dialog(self.window())
+            return
+        if action == "startup_verification":
+            from startup_verification import show_startup_verification_settings
+            show_startup_verification_settings(self.window())
+            return
         if action.startswith("cmd:"):
             if self._command_callback:
                 self._command_callback(action[4:])

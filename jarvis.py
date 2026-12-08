@@ -1639,6 +1639,9 @@ class JarvisBridge:
 def main():
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("JARVIS — RolexSir")
+    from startup_verification import allow_startup
+    if not allow_startup():
+        return
     # Load user-owned fonts before any widgets are built. Missing fonts safely
     # fall back to the system font without blocking startup.
     load_custom_fonts()
