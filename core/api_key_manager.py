@@ -98,7 +98,16 @@ def save_api_settings(updates: dict[str, Any]) -> None:
             current = {}
         if not isinstance(current, dict):
             raise ValueError("API settings must be a JSON object.")
-        current.update(updates)
+        # Protect scalar legacy keys as well as keys managed through the pool UI.
+        # Preserve existing DPAPI ciphertext and non-Windows behavior.
+        from core.windows_credentials import protect
+        changes = dict(updates)
+        legacy_fields = {field for definition in PROVIDERS.values() for field in definition["legacy"]}
+        for field in legacy_fields:
+            value = changes.get(field)
+            if isinstance(value, str) and value.strip() and not value.startswith("dpapi:user:v1:"):
+                changes[field] = protect(value)
+        current.update(changes)
         API_FILE.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:

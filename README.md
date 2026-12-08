@@ -402,3 +402,8 @@ Irreversible system actions, deleting files, sending messages, installing softwa
 ## On-demand foreground-window awareness
 
 JARVIS can identify the active window and (on Windows) its process name with `pc foreground`. Natural-language requests such as “what window is active?” use the same local helper. Foreground context is added to AI context only when the user's question explicitly refers to the current/active window. It does not continuously capture screenshots, keystrokes, clipboard data, or app contents.
+
+
+## Jarvis-Ai: local visual navigation and stability
+
+Use `visual help`, `visual windows`, `visual preview <window> | click <label>`, `visual inspect <exact window title>`, or a confirmed multi-step `visual run <window> | click <label> | expect <label>` command on Windows. See [the stability and visual navigation guide](docs/MARK_VII_STABILITY.md) for prerequisites, safeguards and known limitations.

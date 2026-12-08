@@ -21,3 +21,6 @@ pywinauto>=0.6.9; platform_system == "Windows"
 screeninfo>=0.8.1
 # Optional Windows master-volume level control
 pycaw>=20240210; platform_system == "Windows"
+
+# Optional local screen text recognition (also requires Tesseract on PATH)
+pytesseract>=0.3.13,<0.4

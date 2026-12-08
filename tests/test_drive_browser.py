@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -21,6 +22,7 @@ def exercise():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from PyQt6.QtWidgets import QApplication, QMessageBox
     from PyQt6.QtTest import QTest
+    from core.visual_navigation import VisualNavigator
     from jarvis import JarvisBridge
     from pc_library import DriveBrowser
     from windows_tools_dialog import WindowsToolsDialog
@@ -31,6 +33,13 @@ def exercise():
     bridge.ui._win._assistant_name = "JARVIS"
     browser = DriveBrowser(lambda: bridge._commands_paused)
     bridge.ui._win._dashboard.drive_browser = browser
+    bridge._ai_cancel = Event()
+    permissions = Mock()
+    permissions.has.return_value = True
+    confirm = Mock()
+    backend = Mock()
+    bridge.visual_navigator = VisualNavigator(permissions, confirm, backend)
+
     def send(command):
         JarvisBridge.handle_command(bridge, command, voice_turn=True)
         for _ in range(150):
@@ -38,6 +47,13 @@ def exercise():
             if not browser.busy:
                 break
         assert not browser.busy
+    # Both handlers share the real voice/text entry point after the merge.
+    plan = "visual preview Notepad | click File | expect Open"
+    send(plan)
+    bridge._log_answer.assert_called_once()
+    assert "Preview only" in bridge._log_answer.call_args.args[0]
+    backend.assert_not_called()
+    confirm.assert_not_called()
     with TemporaryDirectory() as temp:
         root = Path(temp)
         send("show my drives")
@@ -51,6 +67,9 @@ def exercise():
             send('recycle file "final.txt"')
         assert (root / "final.txt").exists()
         bridge._commands_paused = True
+        calls_before = bridge._log_answer.call_count
+        send(plan)
+        assert bridge._log_answer.call_count == calls_before
         send('rename file "final.txt" to "paused.txt"')
         assert not (root / "paused.txt").exists()
         bridge._commands_paused = False

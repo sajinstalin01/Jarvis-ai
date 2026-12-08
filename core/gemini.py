@@ -328,8 +328,12 @@ def api_key(refresh: bool = False) -> str:
         if _cached_key is not None and not refresh:
             return _cached_key
         try:
-            data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
-            _cached_key = str(data.get("gemini_api_key") or "")
+            from core.api_key_manager import get_api_keys
+            try:
+                data = json.loads(_KEY_FILE.read_bytes())
+            except (OSError, ValueError):
+                data = {}
+            _cached_key = next(iter(get_api_keys("gemini", config=data if isinstance(data, dict) else {})), "")
         except Exception:
             _cached_key = ""
         return _cached_key
