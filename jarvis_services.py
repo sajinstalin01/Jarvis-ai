@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from memory import recall
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "jarvis_data"
 DB_PATH = DATA_DIR / "jarvis.sqlite3"
@@ -95,6 +97,27 @@ class JarvisStore:
             if "conversation" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN conversation TEXT NOT NULL DEFAULT 'legacy'")
             db.execute("CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation, id)")
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(memories)")}
+            if "category" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'notes'")
+            if "key" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN key TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS memories_named ON memories(category, key)")
+            db.execute("CREATE INDEX IF NOT EXISTS memories_recent ON memories(category, created_at DESC, id DESC)")
+            db.execute("CREATE TABLE IF NOT EXISTS memory_sessions (id INTEGER PRIMARY KEY, date TEXT NOT NULL, "
+                       "summary TEXT NOT NULL, language TEXT NOT NULL)")
+            if db.execute("INSERT OR IGNORE INTO memory_migrations VALUES ('auto-fact-keys-v1')").rowcount:
+                from memory.evolution import fact_location
+                existing = db.execute("SELECT id,content FROM memories WHERE key IS NULL AND "
+                                      "content LIKE 'AUTO-MEMORY [%' ORDER BY id DESC").fetchall()
+                for row in existing:
+                    match = re.fullmatch(r"AUTO-MEMORY \[(identity|role|response_style|preference|project|tooling)\]: (.+)",
+                                         row["content"])
+                    if match:
+                        category, key = fact_location(*match.groups())
+                        db.execute("UPDATE OR IGNORE memories SET category=?,key=?,content=? WHERE id=?",
+                                   (category, key, f"{key}: {match[2]}", row["id"]))
 
     @staticmethod
     def _now():
@@ -167,9 +190,9 @@ class JarvisStore:
     def list_memories(self, query: str = "", limit: int = 100, before_id: int | None = None):
         with self._connect() as db:
             rows = db.execute(
-                "SELECT id,created_at,content FROM memories WHERE (?='' OR content LIKE ?) "
+                "SELECT id,created_at,category,key,content FROM memories WHERE (?='' OR content LIKE ? OR category LIKE ?) "
                 "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
-                (query.strip(), f"%{query.strip()}%", before_id, before_id, max(1, min(int(limit), 200))),
+                (query.strip(), f"%{query.strip()}%", f"%{query.strip()}%", before_id, before_id, max(1, min(int(limit), 200))),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -182,59 +205,182 @@ class JarvisStore:
         if not content:
             raise ValueError("Memory text cannot be empty.")
         with self._connect() as db:
-            return bool(db.execute("UPDATE memories SET content=? WHERE id=?",
-                                   (content, int(memory_id))).rowcount)
+            return bool(db.execute("UPDATE memories SET content=CASE WHEN key IS NULL OR "
+                                   "substr(?,1,length(key)+2)=key||': ' THEN ? ELSE key||': '||? END, "
+                                   "created_at=? WHERE id=?", (content, content, content, self._now(), int(memory_id))).rowcount)
 
     def export_memories(self):
         with self._connect() as db:
-            return [dict(row) for row in db.execute("SELECT created_at,content FROM memories ORDER BY id")]
+            return [dict(row) for row in db.execute("SELECT created_at,category,key,content FROM memories ORDER BY id")]
 
     def import_memories(self, records):
+        if isinstance(records, dict):
+            rows, sessions = recall.unpack_archive(records)
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                count = self._import_facts(db, rows)
+                for session in sessions[-3:]:
+                    self._save_session(db, session, importing=True)
+                return count
         if not isinstance(records, list):
-            raise ValueError("The import must contain a JSON list of memories.")
+            raise ValueError("Select a memory export or categorized long_term.json file.")
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             existing = {row[0] for row in db.execute("SELECT content FROM memories")}
             fresh = []
+            named = []
             for record in records:
+                if isinstance(record, dict) and isinstance(record.get("key"), str):
+                    key = record["key"]
+                    value = record.get("value", record.get("content"))
+                    if not isinstance(value, str):
+                        raise ValueError("Every named memory needs a text value.")
+                    if "value" not in record:
+                        value = value.removeprefix(key + ": ")
+                    named.append({**record, "value": value, "updated": record.get("updated") or record.get("created_at")})
+                    continue
                 if not isinstance(record, dict) or not isinstance(record.get("content"), str):
                     raise ValueError("Every memory must have a text content field.")
                 content = record["content"].strip()
                 if content and content not in existing:
-                    fresh.append((self._now(), content))
+                    fresh.append((str(record.get("created_at") or self._now()), content))
                     existing.add(content)
             db.executemany("INSERT INTO memories(created_at,content) VALUES(?,?)", fresh)
-            return len(fresh)
+            return len(fresh) + self._import_facts(db, named)
 
     def memory_database_health(self):
         with self._connect() as db:
             return db.execute("PRAGMA quick_check").fetchone()[0]
 
-    def relevant_memories(self, query):
-        terms = tuple(dict.fromkeys(re.findall(r"\b\w{4,}\b", str(query).casefold())))[:8]
-        if not terms:
-            return self.list_memories(limit=8)
-        score = " + ".join("(instr(lower(content), ?) > 0)" for _ in terms)
+    def _upsert_fact(self, category, key, value):
+        category, key, value = category.strip().casefold(), key.strip(), value.strip()
+        if not category or not key or not value:
+            raise ValueError("A named memory needs a category, key and value.")
+        content = f"{key}: {value}"
         with self._connect() as db:
-            rows = db.execute(f"SELECT id,created_at,content FROM memories ORDER BY ({score}) DESC, id DESC LIMIT 8",
-                              terms).fetchall()
-        return [dict(row) for row in rows]
+            cursor = db.execute("INSERT INTO memories(created_at,category,key,content) VALUES(?,?,?,?) "
+                       "ON CONFLICT(category,key) DO UPDATE SET content=excluded.content, created_at=excluded.created_at "
+                       "WHERE memories.content!=excluded.content", (self._now(), category, key, content))
+            memory_id = db.execute("SELECT id FROM memories WHERE category=? AND key=?", (category, key)).fetchone()[0]
+            return memory_id, bool(cursor.rowcount)
 
-    def import_legacy_memories(self, entries):
-        """Bring earlier Memory panel entries into the active SQLite store once."""
-        if not entries:
-            return
+    def remember_fact(self, category, key, value):
+        return self._upsert_fact(category, key, value)[0]
+
+    def learn_fact(self, category, key, value):
+        return self._upsert_fact(category, key, value)[1]
+
+    def forget_fact(self, category, key):
         with self._connect() as db:
-            if not db.execute("INSERT OR IGNORE INTO memory_migrations VALUES ('legacy-json')").rowcount:
+            return bool(db.execute("DELETE FROM memories WHERE category=? AND key=?",
+                                   (category.strip().casefold(), key.strip())).rowcount)
+
+    def relevant_memories(self, query, limit=8):
+        """Rank literal keyword matches across the whole store, including older facts."""
+        limit = max(1, min(30, int(limit)))
+        query = str(query or "").strip()
+        words = recall.terms(query)
+        if not words:
+            return [] if query else self.list_memories(limit=limit)
+        phrase = " ".join(words)
+
+        def score(category, key, content):
+            key = (key or "").replace("_", " ").casefold()
+            value = content.casefold()
+            category = category.casefold()
+            exact = 15 if key == phrase else 0
+            return exact + sum((10 if word == key else 6 if word in key else 0) +
+                       (3 if word in value else 0) + (1 if word in category else 0) for word in words)
+        with self._connect() as db:
+            db.create_function("memory_score", 3, score, deterministic=True)
+            rows = db.execute("SELECT id,created_at,category,key,content,memory_score(category,key,content) AS rank "
+                              "FROM memories WHERE rank>0 ORDER BY rank DESC,created_at DESC,id DESC LIMIT ?", (limit,))
+            return [dict(row) for row in rows]
+
+    def search_memory(self, query="", limit=8):
+        limit = max(1, min(29, int(limit)))
+        rows = self.relevant_memories(query, limit=limit + 1)
+        if not rows:
+            return "No matching saved memories." if query else "No saved memories yet."
+        lines = [f"#{r['id']} · {r['category']} · {r['content'][:380]}" for r in rows[:limit]]
+        if len(rows) > limit:
+            lines.append("More matches available. Try a narrower keyword.")
+        return "\n".join(lines)
+
+    def memory_prompt(self, query=""):
+        # Fetch bounded previews. Values and history on disk retain their original length.
+        with self._connect() as db:
+            categories = list(recall.CATEGORIES)
+            others = db.execute("SELECT DISTINCT category FROM memories ORDER BY category LIMIT 32")
+            categories.extend(row[0] for row in others if row[0] not in recall.CATEGORIES)
+            candidates = []
+            for category in categories:
+                sample = db.execute("SELECT id,category,key,substr(content,1,500) AS content FROM memories "
+                                    "WHERE category=? ORDER BY created_at DESC,id DESC LIMIT 40", (category,))
+                candidates.extend(dict(row) for row in sample)
+            name = db.execute("SELECT id,category,key,substr(content,1,500) AS content FROM memories "
+                              "WHERE category='identity' AND key='name'").fetchone()
+            if name and not any(row["id"] == name["id"] for row in candidates):
+                candidates.insert(0, dict(name))
+        return recall.format_memory_for_prompt(candidates, self.relevant_memories(query) if query else ())
+
+    def _import_facts(self, db, entries, *, metadata_only=False):
+        count = 0
+        for item in entries:
+            if not isinstance(item, dict) or not item.get("value"):
+                continue
+            key = str(item.get("key") or "Note")
+            category = str(item.get("category") or "general").strip().casefold()
+            content = f"{key}: {item['value']}"
+            if db.execute("SELECT 1 FROM memories WHERE category=? AND key=?", (category, key)).fetchone():
+                continue
+            # Previous desktop releases flattened imported rows. Attach metadata to the same ID.
+            cursor = db.execute("UPDATE memories SET category=?,key=? WHERE id=("
+                                "SELECT id FROM memories WHERE key IS NULL AND content=? ORDER BY id LIMIT 1)",
+                                (category, key, content))
+            if not cursor.rowcount and not metadata_only:
+                db.execute("INSERT INTO memories(created_at,category,key,content) VALUES(?,?,?,?)",
+                           (str(item.get("updated") or self._now()), category, key, content))
+                count += 1
+        return count
+
+    def import_legacy_memories(self, entries, sessions=(), *, grouped=False):
+        if not entries and not sessions:
+            return
+        marker = "categorized-json-v1" if grouped else "flat-json-metadata-v1"
+        with self._connect() as db:
+            if not db.execute("INSERT OR IGNORE INTO memory_migrations VALUES (?)", (marker,)).rowcount:
                 return
-            existing = {row[0] for row in db.execute("SELECT content FROM memories")}
-            for item in reversed(entries):
-                if not isinstance(item, dict) or not item.get("value"):
-                    continue
-                content = f"{item.get('key', 'Note')}: {item['value']}"
-                if content not in existing:
-                    db.execute("INSERT INTO memories(created_at,content) VALUES(?,?)",
-                               (str(item.get("updated") or self._now()), content))
-                    existing.add(content)
+            old_import = db.execute("SELECT 1 FROM memory_migrations WHERE name='legacy-json'").fetchone()
+            self._import_facts(db, entries, metadata_only=bool(old_import) and not grouped)
+            for session in sessions[-3:]:
+                self._save_session(db, session, importing=True)
+            db.execute("INSERT OR IGNORE INTO memory_migrations VALUES ('legacy-json')")
+
+    def _save_session(self, db, session, *, importing=False):
+        summary = session["summary"].strip()[:280]
+        if not summary:
+            return
+        date = str(session.get("date") or self._now()[:10])
+        language = str(session.get("language") or "")[:80]
+        if importing and db.execute("SELECT 1 FROM memory_sessions WHERE date=? AND summary=? AND language=?",
+                                    (date, summary, language)).fetchone():
+            return
+        db.execute("INSERT INTO memory_sessions(date,summary,language) VALUES(?,?,?)", (date, summary, language))
+        db.execute("DELETE FROM memory_sessions WHERE id NOT IN (SELECT id FROM memory_sessions ORDER BY id DESC LIMIT 3)")
+
+    def save_session_summary(self, summary, language=""):
+        with self._connect() as db:
+            self._save_session(db, {"summary": summary, "language": language})
+
+    def pop_last_session(self):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM memory_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            if row is None:
+                return None
+            db.execute("DELETE FROM memory_sessions WHERE id=?", (row["id"],))
+            return {key: row[key] for key in ("date", "summary", "language")}
 
     def forget_memory(self, memory_id: int):
         with self._connect() as db:

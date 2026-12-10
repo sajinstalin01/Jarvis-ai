@@ -174,7 +174,7 @@ class MemoryBrainDialog(QDialog):
         self._next.setEnabled(len(rows) > self.PAGE_SIZE)
         for memory in rows[:self.PAGE_SIZE]:
             summary = " ".join(memory["content"].split())[:140]
-            item = QListWidgetItem(f"#{memory['id']}  {summary}")
+            item = QListWidgetItem(f"#{memory['id']}  {memory['category']}  ·  {summary}")
             item.setData(Qt.ItemDataRole.UserRole, memory)
             self._items.addItem(item)
             self._before = memory["id"]

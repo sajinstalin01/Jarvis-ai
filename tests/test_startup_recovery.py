@@ -100,7 +100,7 @@ class StartupRecoveryTests(unittest.TestCase):
                 stack.enter_context(patch("system_tray.install_system_tray", return_value=None))
                 stack.enter_context(patch("core.api_key_manager.get_api_keys", return_value=[]))
                 stack.enter_context(patch("jarvis.get_api_keys", return_value=[]))
-                stack.enter_context(patch("memory.memory_manager.all_entries_for_ui", return_value=[]))
+                stack.enter_context(patch("memory.memory_manager.legacy_archive", return_value=([], [], False)))
 
                 finished = []
                 failures = []

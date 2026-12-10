@@ -28,6 +28,23 @@ Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **
 
 ## Central Settings Hub
 
+### Long-term memory and session summaries
+
+JARVIS keeps saved facts in the desktop memory database. Use the chat box or microphone to save a note, update a named fact, or recall it offline.
+
+| Say or type | Result |
+| --- | --- |
+| `remember projects/calendar = Review the layout on Friday` | Save a named fact. Reuse the same category and key to update it. |
+| `remember I left the spare cable in the drawer` | Save a free-form note. |
+| `recall memory calendar` or `what do you remember about the cable?` | Find matching keys, categories and values, including older entries. |
+| `forget memory projects/calendar` or `forget memory 12` | Delete the named fact or numbered record. |
+| `save session summary Finish the calendar layout` | Keep a handoff for a later session. JARVIS retains the latest three, up to 280 characters each. |
+| `resume last session` | Read and consume the newest saved handoff once. |
+
+Open **Memory Brain** to search, edit, import or export facts. On startup JARVIS imports an existing `memory/long_term.json` once. It understands the original list and the categorized format with `identity`, `preferences`, `projects`, `relationships`, `wishes`, `notes` and optional `sessions`. You can also select a categorized JSON file under **Import**. Import preserves existing named facts on conflicts. The source file stays on disk.
+
+Chat selects up to 900 characters of identity, relevant and recent facts plus a 420-character key index for the selected AI provider. The model can request one additional keyword lookup for a missing detail. Saved values retain their full length in SQLite, even after the database passes 200,000 characters. Use `memory auto off` to disable automatic learning and keep saving facts explicitly.
+
 **Keyboard Command Palette.** Press **Ctrl+K** in the Windows desktop app, or open **Settings → Command palette**. Type to find a page or quick action, use the arrow keys to select it, and press Enter. Select **Run typed command** to send your own text through the normal JARVIS command handler. Escape dismisses the palette.
 
 **AI Provider Latency and Cost.** Open **API Management → Provider latency and cost** or find it with **Ctrl+K**. Compare Groq, Gemini, OpenAI and local Ollama across today, seven days or thirty days (UTC). Each row shows attempts, failures, cancellations, average completed-response latency and reported token totals. Retries handled by JARVIS count separately.

@@ -144,6 +144,8 @@ from startup_greeting import startup_message, startup_selection
 from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
 from memory.config_manager import get_state as get_preferences
+from memory import recall
+from concurrent.futures import ThreadPoolExecutor
 from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
 from jarvis_control import lock_screen, take_screenshot, toggle_mute
@@ -203,6 +205,7 @@ class JarvisBridge:
     def __init__(self, ui: JarvisUI):
         self.ui = ui
         self._reminder_stop = threading.Event()
+        self._memory_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="JarvisMemory")
         self._session_storage = None
         from core import provider_usage
         self.ui._win.provider_usage, _ = self._open_local_store(
@@ -213,10 +216,11 @@ class JarvisBridge:
         self.store, memory_persistent = self._open_local_store(
             "Memory and history", JarvisStore, lambda folder: JarvisStore(folder / "jarvis.sqlite3"),
         )
-        from memory.memory_manager import all_entries_for_ui
+        from memory.memory_manager import legacy_archive
         try:
-            self.store.import_legacy_memories(all_entries_for_ui())
-        except (OSError, sqlite3.DatabaseError) as exc:
+            entries, sessions, grouped = legacy_archive()
+            self.store.import_legacy_memories(entries, sessions, grouped=grouped)
+        except (OSError, ValueError, sqlite3.DatabaseError) as exc:
             self.ui.write_log(f"MEMORY: Legacy memory import could not finish ({type(exc).__name__}).")
         from features.hub import FeatureHub
         self._feature_hub, _ = self._open_local_store(
@@ -609,6 +613,7 @@ class JarvisBridge:
             return
         self._reminder_stop.set()
         self._ai_cancel.set()
+        self._memory_worker.shutdown(wait=False, cancel_futures=True)
         try:
             if self._global_control_hotkeys is not None:
                 self._global_control_hotkeys.close()
@@ -831,8 +836,7 @@ class JarvisBridge:
         # Current prompt is stored before routing; generate_response appends it separately.
         if context and context[-1].get("role") == "user":
             context.pop()
-        memories = self.store.relevant_memories(query)
-        saved = "\n".join(f"- {m['content'][:600]}" for m in memories if m.get("content"))
+        saved = self.store.memory_prompt(query)
         # Add the selected local project as context, without indexing or uploading its files.
         try:
             feature_hub = getattr(self, "_feature_hub", None)
@@ -867,6 +871,8 @@ class JarvisBridge:
 
     def _local_command(self, text, *, interpret=True):
         raw = text.strip()
+        if recall.is_memory_request(raw):
+            return recall.command(self.store, raw)
         if whatsapp := self.app_control.whatsapp_request(raw):
             return self.app_control.run_whatsapp(whatsapp)
         followup = parse_app_followup(raw)
@@ -938,6 +944,7 @@ class JarvisBridge:
                     "• Show open apps or check my computer.\n"
                     "• Show me the weather or read my daily briefing.\n"
                     "• Add a task to prepare tomorrow's demo.\n"
+                    "• Recall memory about my project or save session summary followed by a note.\n"
                     "• Check my API keys or open remote access.\n\n"
                     "You can also ask questions. Use the dashboard to browse available controls and permissions.")
         if p in {"api keys", "api providers"}:
@@ -975,11 +982,6 @@ class JarvisBridge:
         if p in {"remote server start", "start remote server"}:
             self.ui._win._open_remote()
             return "Open the companion from the desktop pairing panel. The pairing key is shown in that panel."
-        if p.startswith("remember "):
-            fact = raw[9:].strip()
-            if not fact: return "Tell me what to remember after 'remember'."
-            mid = self.store.remember(fact)
-            return f"Saved memory #{mid} locally."
         if p == "memories" or p.startswith("memories "):
             query = raw[8:].strip() if len(raw) > 8 else ""
             rows = self.store.list_memories(query, limit=30)
@@ -1150,10 +1152,27 @@ class JarvisBridge:
         self._voice_relay.local_report_finished.emit(key, "Screen reading", "complete" if ok else "failed", report,
                                                      voice_turn, generation)
 
+    def _run_memory_request(self, key, body, prompt, conversation, voice_turn, generation, cancel):
+        if cancel.is_set():
+            state, report = "cancelled", "Memory request cancelled."
+        else:
+            try:
+                self._remember_history("BOSS", prompt, conversation)
+                report = recall.command(self.store, body)
+                state = "complete"
+                self._remember_history("JARVIS", report, conversation)
+            except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+                state, report = "failed", f"Memory request failed ({type(exc).__name__})."
+        if not self._reminder_stop.is_set():
+            self._voice_relay.local_report_finished.emit(key, "Saved memory", state, report, voice_turn, generation)
+
     def _finish_local_report(self, key, title, state, report, voice_turn, generation):
         current = generation == self._command_generation
         self.ui.task_event(key, title, state if current else "cancelled", report if current else "Task cancelled.")
         if current:
+            if title == "Saved memory":
+                self.ui._win.chat_workspace.refresh_sessions()
+                self.ui._win.chat_workspace.reload()
             self.ui.show_content(title, report)
             if voice_turn:
                 if state == "complete":
@@ -1252,7 +1271,8 @@ class JarvisBridge:
             if enabled:
                 self._remote_action_on_ui("dashboard")
             return False
-        routed = normalize_natural_command(prompt, assistant=assistant)
+        memory_request = recall.is_memory_request(body)
+        routed = None if memory_request else normalize_natural_command(prompt, assistant=assistant)
         if action := control_action(routed or body):
             self._apply_command_control(action)
             return False
@@ -1268,6 +1288,13 @@ class JarvisBridge:
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
             return False
+        if memory_request:
+            key = self._report_started("Saved memory", "Checking local memory.")
+            self.ui.set_state("EXECUTING")
+            conversation = self.ui._win.chat_workspace.current
+            self._memory_worker.submit(self._run_memory_request, key, body, prompt, conversation,
+                                       voice_turn, self._command_generation, self._ai_cancel)
+            return True
         if re.match(r"^visual\s+(?:help|windows|inspect|preview|run)(?:\s|$)", body, re.I):
             navigator = getattr(self, "visual_navigator", None)
             if navigator is not None:
@@ -1462,8 +1489,8 @@ class JarvisBridge:
                     request, conversation, generation, text, reset,
                 )
             )
-            answer, provider = generate_response(
-                prompt, context=context, saved_memories=memories, **models,
+            answer, provider = recall.answer_with_recall(
+                generate_response, prompt, lookup=self.store.search_memory, context=context, saved_memories=memories, **models,
                 timeout=20,
                 address=address, style=style, cancelled=cancel.is_set,
                 on_delta=reply_filter.feed,

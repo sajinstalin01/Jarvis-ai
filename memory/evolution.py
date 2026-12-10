@@ -83,17 +83,19 @@ def learn_from_message(store, text: str) -> str | None:
     if not candidate:
         return None
     category, fact = candidate
-    content = f"AUTO-MEMORY [{category}]: {fact}"
-    entries = store.list_memories(limit=200)
-    prefix = f"AUTO-MEMORY [{category}]:"
-    matching = [row for row in entries if str(row.get("content", "")).startswith(prefix)]
-    if matching and str(matching[0].get("content", "")).casefold() == content.casefold():
-        return None  # avoid duplicate writes for a repeated fact
-    # Evolve the current fact of this category instead of accumulating stale versions.
-    for row in matching:
-        store.forget_memory(int(row["id"]))
-    store.remember(content)
+    section, key = fact_location(category, fact)
+    if not store.learn_fact(section, key, fact):
+        return None
     return f"Auto-memory updated ({category}). Manage it with 'memories' or disable with 'memory auto off'."
+
+
+def fact_location(category, fact):
+    single = {"identity": ("identity", "name"), "role": ("identity", "job"),
+              "response_style": ("preferences", "response_style")}
+    if category in single:
+        return single[category]
+    section = {"preference": "preferences", "project": "projects", "tooling": "preferences"}[category]
+    return section, fact.strip().casefold()
 
 
 def status_text() -> str:

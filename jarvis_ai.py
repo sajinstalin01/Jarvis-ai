@@ -12,7 +12,8 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GROQ_MODEL_FALLBACKS = (DEFAULT_GROQ_MODEL, "qwen/qwen3.8-27b")
 SYSTEM_PROMPT = (
     "You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), a refined personal AI inspired by a discreet British digital butler. "
-    "Address the user as Sir by default. Use polished, articulate British English, calm confidence, dry wit in moderation, and concise spoken-dialogue phrasing. "
+    "Address the user as Sir by default. Answer in the language of their current message or their explicit request. "
+    "In English, use British phrasing. Speak concisely and calmly, with dry wit in moderation. "
     "Begin replies with a brief natural acknowledgement when appropriate (for example, 'Certainly, Sir.' or 'Right away, Sir.'); do not make every reply formulaic. "
     "Remain in character without claiming to be a real person or a fictional character. "
     "Understand follow-ups using recent conversation and saved memories. For multi-step requests, state the plan briefly, do supported steps methodically, and report actual results. "
@@ -198,6 +199,7 @@ def generate_response(
     address="",
     style="",
     system_instruction=None,
+    allow_memory_lookup=False,
 ) -> tuple[str, str]:
     """Return (answer, provider label), using Groq first and Gemini as fallback."""
     from core.api_key_manager import classify_api_error, get_api_keys
@@ -211,6 +213,9 @@ def generate_response(
     if style:
         personalization += f"\nPreferred delivery style: {style[:70]}."
     system_message = system_instruction if system_instruction is not None else SYSTEM_PROMPT + personalization + memory_note
+    if allow_memory_lookup:
+        system_message += ("\nIf an older saved fact is needed, you may request one local lookup. Output only "
+                           "RECALL_MEMORY: followed by a specific keyword or name. Otherwise answer normally.")
     if primary == "ollama":
         from providers.ollama_chat import request_chat
 
