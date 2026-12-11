@@ -529,6 +529,8 @@ class SettingsHubOverlay(QWidget):
             ("Active project list", "cmd:projects"),
         ])
         self._add_section(layout, "04  AUTOMATION & TASKS", [
+            ("Monitored news topics", "cmd:list monitored topics"),
+            ("Recent topic headlines", "cmd:show topic alerts"),
             ("Task list", "cmd:tasks list"),
             ("Saved workflows", "cmd:workflows"),
             ("Proactive assistant status", "cmd:proactive status"),

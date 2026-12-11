@@ -58,6 +58,10 @@ class JarvisTray(QObject):
         if not self._is_visible() and QSystemTrayIcon.supportsMessages():
             self._icon.showMessage("J.A.R.V.I.S.", "Your daily briefing is ready.")
 
+    def notify_topic_news(self):
+        if not self._is_visible() and QSystemTrayIcon.supportsMessages():
+            self._icon.showMessage("J.A.R.V.I.S.", "A watched topic has a new headline.")
+
     def hide(self):
         self._icon.hide()
 

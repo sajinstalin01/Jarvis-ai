@@ -145,6 +145,7 @@ from core.wake_word import is_ready as wake_word_ready
 from features.briefing import DesktopReport, briefing_time, calendar_files, render_report
 from memory.config_manager import get_state as get_preferences
 from memory import recall
+from actions import background_monitor
 from concurrent.futures import ThreadPoolExecutor
 from providers.registry import selected as selected_provider
 from memory.evolution import is_enabled as auto_memory_enabled, learn_from_message, set_enabled as set_auto_memory, status_text as auto_memory_status
@@ -205,6 +206,7 @@ class JarvisBridge:
     def __init__(self, ui: JarvisUI):
         self.ui = ui
         self._reminder_stop = threading.Event()
+        self._topics_changed = threading.Event()
         self._memory_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="JarvisMemory")
         self._session_storage = None
         from core import provider_usage
@@ -360,6 +362,8 @@ class JarvisBridge:
                 self.ui.write_log("SYS: A Windows-wide control shortcut is unavailable. Use F8 or F9 in JARVIS.")
         self._reminder_thread = threading.Thread(target=self._reminder_loop, daemon=True, name="JarvisReminders")
         self._reminder_thread.start()
+        self._topic_thread = threading.Thread(target=self._topic_loop, daemon=True, name="JarvisTopicNews")
+        self._topic_thread.start()
         self.ui.write_log("SYS: PyQt6 HUD connected to Groq/Gemini, local memory, app launcher and PC controls.")
         if not any(get_api_keys(provider) for provider in ("groq", "gemini", "openai")):
             self.ui.write_log("SYS: Local commands are ready. Open Settings → API Keys to configure AI chat.")
@@ -612,6 +616,7 @@ class JarvisBridge:
         if self._reminder_stop.is_set():
             return
         self._reminder_stop.set()
+        self._topics_changed.set()
         self._ai_cancel.set()
         self._memory_worker.shutdown(wait=False, cancel_futures=True)
         try:
@@ -943,6 +948,7 @@ class JarvisBridge:
                     "• Open WhatsApp and find contact Alex and draft message “I'm on my way”.\n"
                     "• Show open apps or check my computer.\n"
                     "• Show me the weather or read my daily briefing.\n"
+                    "• Watch news about space exploration, list monitored topics, or show topic alerts.\n"
                     "• Add a task to prepare tomorrow's demo.\n"
                     "• Recall memory about my project or save session summary followed by a note.\n"
                     "• Check my API keys or open remote access.\n\n"
@@ -1272,7 +1278,8 @@ class JarvisBridge:
                 self._remote_action_on_ui("dashboard")
             return False
         memory_request = recall.is_memory_request(body)
-        routed = None if memory_request else normalize_natural_command(prompt, assistant=assistant)
+        topic_request = background_monitor.parse_command(body)
+        routed = None if memory_request or topic_request else normalize_natural_command(prompt, assistant=assistant)
         if action := control_action(routed or body):
             self._apply_command_control(action)
             return False
@@ -1287,6 +1294,15 @@ class JarvisBridge:
             return False
         if self._commands_paused:
             self.ui.write_log("SYS: Commands are paused. Ask JARVIS to resume.")
+            return False
+        if topic_request:
+            try:
+                reply = self._topic_command(topic_request)
+            except (OSError, sqlite3.DatabaseError) as exc:
+                reply = f"Could not access the local topic monitor ({type(exc).__name__})."
+            self.ui.show_content("Topic news", reply)
+            if voice_turn and not self.ui.muted:
+                self._voice.speak(reply[:1800])
             return False
         if memory_request:
             key = self._report_started("Saved memory", "Checking local memory.")
@@ -1589,7 +1605,10 @@ class JarvisBridge:
                 self.ui.task_event(report.task_id or self._next_task(), report.title, report.state, report.text)
             self.ui.show_content(report.title, report.text)
             if report.scheduled and self.tray:
-                self.tray.notify_briefing()
+                if report.title == "Topic news":
+                    self.tray.notify_topic_news()
+                else:
+                    self.tray.notify_briefing()
             if report.speak and not self.ui.muted:
                 self._voice.speak(report.text, selection=("system-tts", {}))
             if not report.scheduled:
@@ -1644,6 +1663,30 @@ class JarvisBridge:
                 "Daily briefing", text, scheduled=True, speak=bool(settings.get("briefing_speak")),
             ))
         self._last_briefing_day = day
+
+    def _topic_command(self, request):
+        reply = background_monitor.handle_command(request, self.store)
+        if request[0] in {"add", "remove"}:
+            self._topics_changed.set()
+        return reply
+
+    def _topic_loop(self):
+        def log_error(message):
+            if not self._reminder_stop.is_set():
+                self._voice_relay.log_requested.emit("NEWS: " + message)
+
+        while not self._reminder_stop.is_set():
+            self._topics_changed.clear()
+            try:
+                alerts = background_monitor.check_all(store=self.store, stopped=self._reminder_stop.is_set,
+                                                     on_error=log_error)
+                if alerts and not self._reminder_stop.is_set():
+                    self._voice_relay.report_requested.emit(DesktopReport("Topic news", "\n\n".join(alerts),
+                                                                         scheduled=True))
+            except (OSError, sqlite3.DatabaseError) as exc:
+                log_error(f"Topic monitor storage is unavailable ({type(exc).__name__}).")
+            if not self._reminder_stop.is_set():
+                self._topics_changed.wait(300)
 
     def _reminder_loop(self):
         while not self._reminder_stop.wait(5):

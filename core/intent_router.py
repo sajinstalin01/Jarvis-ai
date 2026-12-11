@@ -16,7 +16,8 @@ _POLITE_START = re.compile(
 _POLITE_END = re.compile(r"[,.!? ]+(?:please|for me|sir|thanks)[.!? ]*$", re.I)
 _LITERAL_PAYLOAD = re.compile(
     r"^(?:remember|type text|pc keyboard (?:type|background)|type in background|draft message|send message|(?:draft|send) (?:whatsapp|telegram) message|"
-    r"tasks add|save workflow|save session summary)\s",
+    r"tasks add|save workflow|save session summary|(?:watch|monitor) news (?:about|on)|"
+    r"monitor topic|topic monitor (?:add|remove)|remove (?:news )?topic|stop (?:watching|monitoring) (?:news (?:about|on)|topic))\s",
     re.I,
 )
 _APP_ACTIONS = {

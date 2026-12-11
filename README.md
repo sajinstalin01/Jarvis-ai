@@ -28,6 +28,21 @@ Open **Settings → Theme Collection** to preview ten desktop layouts. Choose **
 
 ## Central Settings Hub
 
+### Daily topic news
+
+Use voice or text to watch a public news topic. JARVIS checks DuckDuckGo News when you add a topic and once per local calendar day while the desktop app is running. After a restart it checks any topics due that day. A new leading headline appears in the HUD with its source and a short excerpt when available. A hidden dashboard can also notify through the system tray.
+
+| Say or type | Result |
+| --- | --- |
+| `watch news about space exploration` | Subscribe to daily headlines for this topic. |
+| `list monitored topics` | Show your subscriptions. |
+| `show topic alerts` | Read the latest 20 saved alerts. |
+| `stop watching news about space exploration` | Remove the subscription and its saved alerts. |
+
+You can also open **All Settings & Features → Automation & Tasks** to see your topics and recent headlines. Subscriptions start empty. Each lookup sends the chosen topic to DuckDuckGo. The monitor filters crypto and financial keywords and stores subscriptions and headline history in local SQLite. A failed lookup is reported in the activity log and the topic becomes eligible again the next day.
+
+Install the updated dependencies with `python -m pip install -r requirements.txt` and restart JARVIS. News lookup uses the DuckDuckGo backend of the [DDGS news client](https://pypi.org/project/ddgs/9.16.1/).
+
 ### Long-term memory and session summaries
 
 JARVIS keeps saved facts in the desktop memory database. Use the chat box or microphone to save a note, update a named fact, or recall it offline.

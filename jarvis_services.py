@@ -89,6 +89,20 @@ class JarvisStore:
                     local_date TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS news_topics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    topic_key TEXT NOT NULL UNIQUE,
+                    topic TEXT NOT NULL,
+                    added TEXT NOT NULL,
+                    last_check TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS topic_headlines (
+                    topic_id INTEGER NOT NULL,
+                    digest TEXT NOT NULL,
+                    checked_on TEXT NOT NULL,
+                    alert TEXT NOT NULL,
+                    PRIMARY KEY(topic_id, digest)
+                );
                 CREATE TABLE IF NOT EXISTS memory_migrations (
                     name TEXT PRIMARY KEY
                 );
@@ -132,6 +146,48 @@ class JarvisStore:
         with self._connect() as db:
             return db.execute("SELECT 1 FROM daily_briefings WHERE local_date = ?",
                               (day.isoformat(),)).fetchone() is not None
+
+    def add_news_topic(self, topic, topic_key):
+        with self._connect() as db:
+            inserted = db.execute("INSERT OR IGNORE INTO news_topics(topic,topic_key,added) VALUES(?,?,?)",
+                                  (topic, topic_key, self._now())).rowcount
+            label = db.execute("SELECT topic FROM news_topics WHERE topic_key=?", (topic_key,)).fetchone()[0]
+            return bool(inserted), label
+
+    def remove_news_topic(self, topic_key):
+        """Remove an exact or unique substring match in one transaction."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            matches = db.execute("SELECT id,topic FROM news_topics WHERE topic_key=?", (topic_key,)).fetchall()
+            if not matches and topic_key:
+                matches = db.execute("SELECT id,topic FROM news_topics WHERE instr(topic_key,?)>0 ORDER BY id",
+                                     (topic_key,)).fetchall()
+            if len(matches) == 1:
+                topic_id = matches[0]["id"]
+                db.execute("DELETE FROM topic_headlines WHERE topic_id=?", (topic_id,))
+                db.execute("DELETE FROM news_topics WHERE id=?", (topic_id,))
+            return [row["topic"] for row in matches]
+
+    def news_topics(self, due_on=None):
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("SELECT id,topic FROM news_topics WHERE "
+                                                    "(? IS NULL OR last_check<?) ORDER BY id", (due_on, due_on))]
+
+    def claim_news_check(self, topic_id, day):
+        with self._connect() as db:
+            return bool(db.execute("UPDATE news_topics SET last_check=? WHERE id=? AND last_check<?",
+                                   (day, topic_id, day)).rowcount)
+
+    def save_topic_headline(self, topic_id, day, digest, alert):
+        with self._connect() as db:
+            # A topic removed during network I/O may already have been added again under a new ID.
+            return bool(db.execute("INSERT OR IGNORE INTO topic_headlines(topic_id,digest,checked_on,alert) "
+                                   "SELECT id,?,?,? FROM news_topics WHERE id=? AND last_check=?",
+                                   (digest, day, alert, topic_id, day)).rowcount)
+
+    def recent_topic_alerts(self):
+        with self._connect() as db:
+            return [row[0] for row in db.execute("SELECT alert FROM topic_headlines ORDER BY rowid DESC LIMIT 20")]
 
     def save_message(self, speaker: str, content: str, *, conversation="legacy"):
         with self._connect() as db:

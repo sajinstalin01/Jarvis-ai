@@ -30,6 +30,10 @@ def unpack_archive(data):
         if not isinstance(items, dict):
             raise ValueError(f"Invalid memory category: {category}")
         for key, entry in items.items():
+            # Some older long_term.json files also contain background-monitor state.
+            if (category == "monitors" and isinstance(entry, dict) and "topic" in entry
+                    and "last_check" in entry and "value" not in entry):
+                continue
             value = entry.get("value") if isinstance(entry, dict) else entry
             if not isinstance(value, str):
                 raise ValueError(f"Expected text for {category}/{key}.")
